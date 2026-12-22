@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import xarray as xr
 import yaml
+from killed_worker import killed_at_rsut
 from xios_files import (
     CELL_AREA,
     INTERFACES,
@@ -24,11 +25,20 @@ from xios_files import (
     write_native,
 )
 
+from mipwright import run as run_module
 from mipwright.cli import main
 from mipwright.diagnose import diagnose
 from mipwright.errors import MipwrightError
 from mipwright.recipe import timemean
-from mipwright.run import Plugins, RunFile, compile_spec, model_description, needs, report, run
+from mipwright.run import (
+    Plugins,
+    RunFile,
+    compile_spec,
+    model_description,
+    needs,
+    report,
+    run,
+)
 
 TAS = "atmos.tas.tavg-h2m-hxy-u.mon.glb"
 RSUT = "atmos.rsut.tavg-u-hxy-u.mon.glb"
@@ -124,6 +134,43 @@ def test_five_outputs_from_files_to_checked_cmip7_files(tmp_path):
     assert record["inputs"]["tsr"]["stream"] == "oifs_1m_accumulated (its only stream)"
     assert set(record["checks"].values()) <= {"pass", "na"}
     assert "assumed_scale" not in record
+
+
+def test_outputs_side_by_side_are_the_ones_written_one_by_one(tmp_path, capsys):
+    outdata(tmp_path, skip=[("t", 1851)])  # one of the five fails, with its problems
+    one = run(RunFile.load(runfile(tmp_path, output={"root": "one", "version": "v20261220"})))
+    path = runfile(tmp_path, output={"root": "two", "version": "v20261220"})
+    assert main(["run", str(path), "--jobs", "2"]) == 1
+    said = capsys.readouterr()
+    assert said.out.strip() == report(one).replace(f"{tmp_path}/one/", f"{tmp_path}/two/")
+    assert sorted(said.err.split()) == sorted(["...", *ATMOS] + ["..."] * (len(ATMOS) - 1))
+    for o in one:
+        if o.path is not None:
+            other = tmp_path / "two" / o.path.relative_to(tmp_path / "one")
+            with xr.open_dataset(o.path) as a, xr.open_dataset(other) as b:
+                own = ("tracking_id", "creation_date")
+                for ds in (a, b):
+                    ds.attrs = {k: v for k, v in ds.attrs.items() if k not in own}
+                xr.testing.assert_identical(a, b)
+    assert len(list((tmp_path / "two" / "records").rglob("*.json"))) == 4
+
+
+def test_a_killed_process_fails_its_output_and_no_other(tmp_path, monkeypatch):
+    outdata(tmp_path)
+    monkeypatch.setattr(run_module, "_alone", killed_at_rsut)
+    outcomes = run(RunFile.load(runfile(tmp_path, select=[RSUT, TAS, TASMAX])), jobs=2)
+    assert [o.branded for o in outcomes] == [RSUT, TAS, TASMAX]
+    assert "killed" in str(outcomes[0].error) and "fewer than 2 jobs" in str(outcomes[0].error)
+    assert [o.error for o in outcomes[1:]] == [None, None]
+
+
+def test_jobs_that_make_no_sense_are_refused(tmp_path):
+    outdata(tmp_path)
+    runs = RunFile.load(runfile(tmp_path))
+    with pytest.raises(MipwrightError, match="jobs: 0, expected 1 or more"):
+        run(runs, jobs=0)
+    with pytest.raises(MipwrightError, match="plugins given by the caller"):
+        run(runs, Plugins.installed(), jobs=2)
 
 
 def test_one_failing_output_does_not_stop_the_others(tmp_path):

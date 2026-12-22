@@ -44,6 +44,13 @@ def main(argv: list[str] | None = None) -> int:
             metavar="BRANDED",
             help="only this output (repeatable); default: the run file's select",
         )
+    run_cmd.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        metavar="N",
+        help="write N outputs at a time, each in a process of its own; default: 1",
+    )
     versions_cmd = sub.add_parser(
         "versions",
         help="list the CMIP7 tables and vocabularies there are, install one, or update a run file",
@@ -79,7 +86,9 @@ def main(argv: list[str] | None = None) -> int:
             runfile = _selected(args.runfile, args.only)
             if note := untested():
                 print(f"note: {note}", file=sys.stderr)
-            outcomes = run(runfile, progress=lambda b: print(f"... {b}", file=sys.stderr))
+            outcomes = run(
+                runfile, progress=lambda b: print(f"... {b}", file=sys.stderr), jobs=args.jobs
+            )
             print(report(outcomes))
             return 0 if all(o.error is None for o in outcomes) else 1
         elif args.command == "versions":

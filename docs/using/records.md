@@ -14,6 +14,20 @@ The lines starting with `...` say which output it is working on. Then one line p
 and the file, or `FAIL`. One output failing doesn't stop the others; the failures are listed in
 full at the end.
 
+## Several at a time
+
+One output uses one core. `--jobs` writes several side by side:
+
+```sh
+mipwright run run.yaml --jobs 16
+```
+
+The files are the same as without it. What limits the number is memory, not cores: each output has a
+process of its own, which needs about 0.3 to 4 GB, more for a long run on many levels. If one is killed
+because the memory ran out, its output fails and the others go on. On one node of Levante, 16 outputs
+(each a month of daily ocean data on all levels) took 40 s together, and one alone takes 38 s. Hourly
+input depends more on how busy the file system is.
+
 ## Each file is checked twice
 
 Each output is checked in memory before it is written: every axis and every attribute the

@@ -34,10 +34,14 @@ uses one version of each, so run files naming different ones need a process each
 import json
 import os
 import re
+import threading
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
@@ -322,11 +326,26 @@ def chosen_model(runfile: RunFile, found: Plugins) -> ModelDescription:
 
 
 def run(
-    runfile: RunFile, found: Plugins | None = None, progress: Callable[[str], None] = lambda _: None
+    runfile: RunFile,
+    found: Plugins | None = None,
+    progress: Callable[[str], None] = lambda _: None,
+    *,
+    jobs: int = 1,
 ) -> list[Outcome]:
-    """Run every selected output of ``runfile``; nothing raised for one output's failure."""
+    """Run every selected output of ``runfile``; nothing raised for one output's failure.
+
+    With ``jobs`` over 1, that many outputs at a time, each in a process of its own (ADR 0029).
+    Those processes look the installed plugins up themselves, so ``found`` can't be given then. They
+    import the script that calls this, which so needs its ``if __name__ == "__main__":``.
+    """
+    if jobs < 1:
+        raise MipwrightError("edge", f"jobs: {jobs}, expected 1 or more")
+    if jobs > 1 and found is not None:
+        raise MipwrightError("edge", "jobs: with plugins given by the caller, only 1 is possible")
     found = found or Plugins.installed()
     model = chosen_model(runfile, found)
+    if min(jobs, len(runfile.select)) > 1:
+        return _side_by_side(runfile, jobs, progress)
     outcomes = []
     for branded in runfile.select:
         progress(branded)
@@ -335,6 +354,79 @@ def run(
         except Exception as err:  # a damaged file or a plugin's bug stops one output, not all
             outcomes.append(Outcome(branded, error=reported(err)))
     return outcomes
+
+
+def _side_by_side(runfile: RunFile, jobs: int, progress: Callable[[str], None]) -> list[Outcome]:
+    """The outcomes in the order of ``select``. Each lane has a worker process of its own and
+    takes the next output when it is free: a process that dies (out of memory) fails the output
+    it was writing and no other, and its lane goes on with a new one."""
+    waiting = iter(runfile.select)
+    done: dict[str, Outcome] = {}
+    lock, stop = threading.Lock(), threading.Event()
+
+    def following() -> str | None:
+        with lock:
+            branded = None if stop.is_set() else next(waiting, None)
+            if branded is not None:
+                progress(branded)
+            return branded
+
+    def lane() -> None:
+        worker = None
+        try:
+            while (branded := following()) is not None:
+                worker = worker or _worker()
+                try:
+                    done[branded] = worker.submit(_alone, runfile, branded).result()
+                except BrokenProcessPool:
+                    done[branded] = Outcome(branded, error=_died(jobs))
+                    worker.shutdown()
+                    worker = None
+        except BaseException:  # an interrupt reaches the workers too: start no more outputs
+            stop.set()
+            raise
+        finally:
+            if worker is not None:
+                worker.shutdown()
+
+    with ThreadPoolExecutor(min(jobs, len(runfile.select))) as lanes:
+        try:
+            for running in [lanes.submit(lane) for _ in range(min(jobs, len(runfile.select)))]:
+                running.result()
+        except BaseException:
+            stop.set()
+            raise
+    return [done[branded] for branded in runfile.select]
+
+
+def _worker() -> ProcessPoolExecutor:
+    """One new process, using this one's tables and vocabulary. Started afresh and not forked:
+    a fork would share open databases and HDF5's locks."""
+    return ProcessPoolExecutor(
+        1,
+        mp_context=get_context("spawn"),
+        initializer=_use_versions,
+        initargs=(tables.version(), vocab.versions()["vocabulary"]),
+    )
+
+
+def _use_versions(tag: str, vocabulary: str) -> None:
+    tables.use(tag)
+    vocab.use(vocabulary)
+
+
+def _alone(runfile: RunFile, branded: str) -> Outcome:
+    """One output, in a worker process."""
+    (outcome,) = run(replace(runfile, select=(branded,)))
+    return outcome
+
+
+def _died(jobs: int) -> MipwrightError:
+    return MipwrightError(
+        "edge",
+        "the process writing it was killed, most likely because the memory ran out; run it again "
+        f"with fewer than {jobs} jobs. Its hidden .tmp file may be left in the output folder",
+    )
 
 
 @dataclass(frozen=True)

@@ -34,6 +34,10 @@ class MipwrightError(Exception):
         self.problems = problems
         super().__init__(str(self))
 
+    def __reduce__(self) -> tuple[type[MipwrightError], tuple[Layer, str, tuple[str, ...]]]:
+        """Pickled by its parts, so that it gets back whole from a worker process."""
+        return type(self), (self.layer, self.message, self.problems)
+
     def __str__(self) -> str:
         lines = [f"[{self.layer}] {self.message}", *(f"  - {p}" for p in self.problems)]
         return "\n".join(lines)

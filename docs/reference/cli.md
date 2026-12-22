@@ -19,6 +19,7 @@ usage: mipwright [-h] [--version] {plugins,run,diagnose,versions} ...
 | Option | On | Meaning |
 |---|---|---|
 | `--only BRANDED` | `run`, `diagnose` | Only this output. Repeat it for several. It replaces the run file's `select`, and the output must have a recipe. |
+| `--jobs N` | `run` | Write `N` outputs at a time, each in a process of its own ([how many](../using/records.md#several-at-a-time)). Default 1. |
 | `--json` | `diagnose` | The report as JSON, without progress lines. |
 | `--version` | `mipwright` | The version of mipwright. |
 | `--help` | every command | How to use it. |
