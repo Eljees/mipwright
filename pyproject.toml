@@ -23,6 +23,7 @@ dev = [
     "cc-plugin-wcrp>=2.4.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2",
+    "pytest-xdist>=3.8",
     "ruff>=0.17",
     "ty>=1.5",
 ]

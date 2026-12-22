@@ -36,7 +36,8 @@ part of an earlier one (`time_mean`: 8, then 17), so where two differ, the later
 ```sh
 uv sync
 uv run mipwright versions install  # once: the CMIP7 vocabulary and descriptions
-uv run pytest                      # tests and the docstring examples
+uv run pytest tests src            # while editing: the core and its docstring examples, seconds
+uv run pytest -n 4 --dist loadfile # everything, four files at a time: before every commit
 uv run pre-commit run --all-files  # ruff check, ruff format --check, ty
 ```
 

@@ -57,7 +57,7 @@ installed.
 ```sh
 uv sync
 uv run mipwright versions install  # once: the CMIP7 vocabulary and descriptions
-uv run pytest
+uv run pytest -n 4 --dist loadfile
 uv run pre-commit install    # once per clone: ruff and ty before every commit
 uv run mipwright plugins
 ```

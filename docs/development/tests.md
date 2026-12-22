@@ -13,11 +13,14 @@ laid out like its model's, and tests of the files that come out.</figcaption>
 ## Running them
 
 ```sh
-uv run pytest                              # everything
-uv run pytest tests                        # the core alone: seconds
+uv run pytest tests src                    # the core alone, while you edit: seconds
+uv run pytest -n 4 --dist loadfile         # everything, four test files at a time
 uv run pytest tests/test_kinds.py -k depth # one part
 uv run pre-commit run --all-files          # ruff and ty
 ```
+
+`--dist loadfile` keeps each file's tests together, so files that several of them share are made
+once. Plain `uv run pytest` runs the same tests one after another.
 
 CI runs all of this on every push to `main` and on every pull request (`.github/workflows/ci.yml`).
 
