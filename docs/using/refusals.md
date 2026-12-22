@@ -402,6 +402,16 @@ Longitudes are written from 0 to 360, so such a region falls into two pieces, on
 the axis. The cells at the gap would get bounds that reach across it. mipwright can't write this
 region on a regular grid yet.
 
+**A run too long for one file.** The official checker wants the index of a file's chunks before
+the data, which holds for up to 64 chunks, so a long run gets large ones. netCDF stores chunks of at
+most 4.3 GB. For daily output on all of CORE3's levels that is 18 years:
+
+```text
+[edge] 7305 time steps are too many for one file: in at most 64 chunks, each would be 4.8 GB, and netCDF stores at most 4.3 GB; at most 6592 steps fit, so split input.years over several run files
+```
+
+Shorter files are also kinder to their readers: to get one day, they unpack a whole chunk.
+
 ## write (run only)
 
 ```text

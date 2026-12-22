@@ -212,6 +212,13 @@ def test_never_more_than_64_chunks_so_the_index_stays_before_the_data():
     assert chunks((365, 220509), 4) == (6, 220509)  # CORE3 siconc, a year of days: 61 chunks
 
 
+def test_a_run_too_long_for_one_file_is_refused_before_computing():
+    # daily CORE3 levels: netCDF still takes 6592 steps (103 per chunk), not one more
+    assert chunks((6592, 47, 220509), 4) == (103, 47, 220509)
+    with pytest.raises(MipwrightError, match=r"at most 6592 steps fit, so split input\.years"):
+        chunks((6593, 47, 220509), 4)
+
+
 def test_fixed_fields_have_no_time_range():
     spec = compile_variable(
         "ocean.areacello.ti-u-hxy-u.fx.glb", horizontal="regular_xy", kinds=CLAIMS

@@ -12,7 +12,7 @@ from xios_files import mesh_diag, write, write_fesom
 from mipwright import write as write_module
 from mipwright.cli import main
 from mipwright.diagnose import diagnose
-from mipwright.run import Plugins, RunFile, model_description
+from mipwright.run import Plugins, RunFile, model_description, run
 
 STAGES = ["recipe", "spec", "identity", "files", "read", "years", "time", "units", "finish"]
 
@@ -273,3 +273,14 @@ def test_an_output_whose_file_cant_be_named_fails_its_finish_stage(tmp_path, mon
     d = diagnose(runs)
     assert not d.ok and d[TAS]["finish"].status == "failed"
     assert d[TAS]["finish"].problems == ("[edge] no file time range for frequency 'mon'",)
+
+
+def test_a_run_too_long_for_one_file_fails_its_finish_stage(tmp_path, monkeypatch):
+    outdata(tmp_path)
+    runs = RunFile.load(runfile(tmp_path, select=[TAS]))
+    monkeypatch.setattr(write_module, "MAX_CHUNK_BYTES", 1000)
+    d = diagnose(runs)
+    assert not d.ok and "24 time steps are too many" in d[TAS]["finish"].problems[0]
+    (outcome,) = run(runs)
+    assert outcome.error is not None and "split input.years" in str(outcome.error)
+    assert not list((tmp_path / "cmorized").rglob("*.nc*"))

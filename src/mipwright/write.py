@@ -44,6 +44,8 @@ COMPLEVEL = 1
 MIN_CHUNK_BYTES = 4 * 1024 * 1024
 MAX_CHUNKS = 64
 """Chunks per variable that netCDF-4 indexes in one node, before the data (FILE004a)."""
+MAX_CHUNK_BYTES = 2**32 - 1
+"""The largest chunk netCDF-4 stores, uncompressed."""
 _NO_HARD_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 # The vocabulary's pattern, in its parts: an initialization may be a year and month (i196011a).
 _VARIANT = re.compile(r"^(r\d+)(i(?:\d{6}[abcde]?|\d+))(p\d+)(f\d+)$")
@@ -333,15 +335,30 @@ def chunks(shape: tuple[int, ...], itemsize: int) -> tuple[int, ...]:
     CORE3 siconc in chunks of 5: 73 chunks, FILE004a failed; Levante 2026-12-20). Netcdf's
     default chunking with compression also made writes slow (Levante 2026-12-14).
 
+    So chunks grow with a long run. One past ``MAX_CHUNK_BYTES`` is refused here, before anything
+    is computed: netCDF would only say "Bad chunk sizes".
+
     >>> chunks((24, 192, 400), 4)  # 300 KB per step
     (14, 192, 400)
     >>> chunks((12, 192, 400), 4)  # fewer steps than a chunk needs: one chunk
     (12, 192, 400)
     >>> chunks((365, 220509), 4)  # 882 KB per step: 5 steps would make 73 chunks
     (6, 220509)
+    >>> chunks((7305, 47, 220509), 4)  # 20 years of days, 41 MB per step
+    Traceback (most recent call last):
+    ...
+    mipwright.errors.MipwrightError: [edge] 7305 time steps are too many for one file: ...
     """
     step = math.prod(shape[1:]) * itemsize
     steps = max(1, math.ceil(MIN_CHUNK_BYTES / step), math.ceil(shape[0] / MAX_CHUNKS))
+    if steps * step > MAX_CHUNK_BYTES and shape[0] > 1:
+        raise MipwrightError(
+            "edge",
+            f"{shape[0]} time steps are too many for one file: in at most {MAX_CHUNKS} chunks, "
+            f"each would be {steps * step / 1e9:.1f} GB, and netCDF stores at most "
+            f"{MAX_CHUNK_BYTES / 1e9:.1f} GB; at most {MAX_CHUNK_BYTES // step * MAX_CHUNKS} steps "
+            "fit, so split input.years over several run files",
+        )
     return (min(shape[0], steps), *shape[1:])
 
 

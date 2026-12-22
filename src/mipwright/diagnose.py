@@ -57,7 +57,14 @@ from mipwright.run import (
 from mipwright.spec import vocab
 from mipwright.timemethod import assumption
 from mipwright.units import to_cf
-from mipwright.write import TRACKING_PREFIX, GridIdentity, global_attributes, path, time_range
+from mipwright.write import (
+    TRACKING_PREFIX,
+    GridIdentity,
+    chunks,
+    global_attributes,
+    path,
+    time_range,
+)
 
 Status = Literal["ok", "failed", "skipped"]
 NOT_CHECKED = "the written file (diagnose writes nothing)"
@@ -253,9 +260,12 @@ def _stages(runfile: RunFile, model: Any, found: Plugins, branded: str) -> list[
 
 
 def _finished(found: Plugins, need: Needs, data: xr.Dataset, spec: Any, timing: Timing) -> Finished:
-    """The finished output; its file name's time range must exist, or ``run`` can't write it."""
+    """The finished output; ``run`` can write it only if its file name's time range exists and
+    its chunks are not too large."""
     finished = finish_output(found, need, data, spec, timing)
     time_range(finished.dataset, spec.frequency)
+    var = finished.dataset[spec.out_name]
+    chunks(var.shape, var.dtype.itemsize)
     return finished
 
 
