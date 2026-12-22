@@ -1,0 +1,226 @@
+"""Kind ``time``: the time axis, with bounds when the table asks for them.
+
+Finishing keeps the model's calendar (from the reader's encoding), writes times as
+``days since 1850-01-01`` in double precision, and renames the canonical ``time_bounds`` to
+``time_bnds``. It never makes bounds up: a mean without bounds is a reader or recipe problem.
+"""
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+import xarray as xr
+
+from mipwright import canonical
+from mipwright.errors import MipwrightError
+from mipwright.findings import CheckResult
+from mipwright.kinds import (
+    BNDS,
+    Check,
+    as_seconds,
+    attrs_problems,
+    bounds_problems,
+    coordinate_attrs,
+)
+from mipwright.spec import AxisSpec, VariableSpec
+
+UNITS = "days since 1850-01-01"
+CALENDARS = (
+    "standard",
+    "proleptic_gregorian",
+    "noleap",
+    "365_day",
+    "julian",
+    "360_day",
+)
+"""The calendars CMOR takes for CMIP data: CF's, without ``all_leap``, ``366_day``, ``utc`` and
+``tai``. CF deprecated ``gregorian``, a synonym of ``standard``, which finishing writes."""
+MIDDLE_TOLERANCE = 1.0
+"""How far, in seconds, a time may be from the middle of its bounds (rounding only)."""
+
+
+def output_calendar(calendar: str, times: np.ndarray) -> str:
+    """The calendar to write: CF's spelling, and ``proleptic_gregorian`` (as CMIP7 recommends)
+    for ``standard`` or ``gregorian`` when every date is on or after 1582-10-15, which leaves
+    every number the same.
+
+    >>> output_calendar("gregorian", np.array(["1850-01-16"], dtype="datetime64[s]"))
+    'proleptic_gregorian'
+    >>> output_calendar("noleap", np.array(["1850-01-16"], dtype="datetime64[s]"))
+    'noleap'
+    """
+    name = str(calendar).lower()
+    if name not in ("standard", "gregorian"):
+        return name
+    return "proleptic_gregorian" if canonical.since_gregorian_start(times) else "standard"
+
+
+# Allowed length of one time step (bounds interval, else spacing), in days, per frequency.
+STEP_DAYS = {
+    "mon": (28.0, 31.0),
+    "day": (1.0, 1.0),
+    "6hr": (0.25, 0.25),
+    "3hr": (0.125, 0.125),
+    "1hr": (1 / 24, 1 / 24),
+    "yr": (365.0, 366.0),
+}
+
+
+def step_days(frequency: str, calendar: str | None) -> tuple[float, float]:
+    """``STEP_DAYS`` in ``calendar``: a ``360_day`` calendar has 30-day months and 360-day years.
+
+    >>> step_days("yr", "360_day"), step_days("yr", "noleap")
+    ((360.0, 360.0), (365.0, 366.0))
+    """
+    if str(calendar).lower() == "360_day" and frequency in ("mon", "yr"):
+        return (30.0, 30.0) if frequency == "mon" else (360.0, 360.0)
+    return STEP_DAYS[frequency]
+
+
+def _expected_attrs(axis: AxisSpec) -> dict[str, str]:
+    attrs = coordinate_attrs(axis)
+    attrs["units"] = UNITS
+    return attrs
+
+
+class TimeKind:
+    """The ``time`` kind (table axes with ``axis: T`` that aren't climatologies)."""
+
+    name = "time"
+    canonical_dims = (canonical.TIME,)
+
+    def claims(self, name: str, entry: Mapping[str, Any]) -> bool:
+        return entry.get("axis") == "T" and not entry.get("climatology")
+
+    def finish(self, ds: xr.Dataset, spec: VariableSpec, axis: AxisSpec) -> xr.Dataset:
+        """Canonical ``time`` (and ``time_bounds``) to the output time axis."""
+        if canonical.TIME not in ds.dims:
+            raise MipwrightError("finish", f"{spec.name}: the data has no time dimension")
+        calendar = canonical.calendar(ds)
+        if not calendar:
+            raise MipwrightError(
+                "finish",
+                f"{spec.name}: time has no calendar; the reader must keep the file's encoding",
+            )
+        out = ds.rename({canonical.TIME: axis.out_name}) if axis.out_name != canonical.TIME else ds
+        time = out[axis.out_name]
+        attrs = {k: v for k, v in coordinate_attrs(axis).items() if k != "units"}
+        dates = [np.asarray(out[axis.out_name].values).ravel()]
+        if canonical.TIME_BOUNDS in out:
+            dates.append(np.asarray(out[canonical.TIME_BOUNDS].values).ravel())
+        calendar = output_calendar(calendar, np.concatenate(dates))
+        encoding = {"units": UNITS, "calendar": calendar, "dtype": "float64"}
+        bounds_name = f"{axis.out_name}_bnds"
+        if axis.bounds:
+            if canonical.TIME_BOUNDS not in out:
+                raise MipwrightError(
+                    "finish",
+                    f"{spec.name}: the table asks for time bounds and the data has none; "
+                    "the reader (or a time_mean in the recipe) must provide time_bounds",
+                )
+            bounds = out[canonical.TIME_BOUNDS].rename({canonical.BOUND: BNDS})
+            bounds = bounds.variable.copy(deep=False)
+            bounds.attrs = {}
+            bounds.encoding = dict(encoding)
+            out = out.drop_vars(canonical.TIME_BOUNDS).assign({bounds_name: bounds})
+            attrs["bounds"] = bounds_name
+        elif canonical.TIME_BOUNDS in out:
+            out = out.drop_vars(canonical.TIME_BOUNDS)
+        time = time.variable.copy(deep=False)
+        time.attrs = attrs
+        time.encoding = encoding
+        return out.assign_coords({axis.out_name: time})
+
+    def checks(self) -> Sequence[Check]:
+        return CHECKS
+
+
+def _attrs(ds: xr.Dataset, spec: VariableSpec, axis: AxisSpec) -> CheckResult:
+    found = attrs_problems(ds, axis.out_name, _expected_attrs(axis))
+    if axis.out_name in ds.variables:
+        var = ds[axis.out_name]
+        calendar = var.encoding.get("calendar", var.attrs.get("calendar"))
+        if calendar not in CALENDARS:
+            found.append(
+                f"{axis.out_name}: calendar {calendar!r} is not one CMIP takes "
+                f"({', '.join(CALENDARS)})"
+            )
+    return CheckResult.from_problems("time.attrs", found)
+
+
+def _increasing(ds: xr.Dataset, spec: VariableSpec, axis: AxisSpec) -> CheckResult:
+    if axis.out_name not in ds.variables:
+        return CheckResult.failed("time.increasing", f"no variable {axis.out_name!r}")
+    seconds = as_seconds(np.asarray(ds[axis.out_name].values))
+    steps = np.diff(seconds)
+    bad = int(np.count_nonzero(steps <= 0))
+    return CheckResult.from_problems(
+        "time.increasing", [f"{axis.out_name}: {bad} step(s) not increasing"] if bad else []
+    )
+
+
+def _bounds(ds: xr.Dataset, spec: VariableSpec, axis: AxisSpec) -> CheckResult:
+    if not axis.bounds:
+        return CheckResult.not_applicable("time.bounds", "the table asks for no time bounds")
+    return CheckResult.from_problems(
+        "time.bounds", bounds_problems(ds, axis.out_name, f"{axis.out_name}_bnds")
+    )
+
+
+def _middle(ds: xr.Dataset, spec: VariableSpec, axis: AxisSpec) -> CheckResult:
+    """Each time is the middle of its bounds, where CMOR puts it (ADR 0023)."""
+    name = "time.middle"
+    bounds = f"{axis.out_name}_bnds"
+    if not axis.bounds:
+        return CheckResult.not_applicable(name, "the table asks for no time bounds")
+    if axis.out_name not in ds.variables or bounds not in ds.variables:
+        return CheckResult.not_applicable(name, "no time or no bounds (time.bounds says so)")
+    values = np.asarray(ds[axis.out_name].values)
+    edges = np.asarray(ds[bounds].values)
+    if edges.shape != (*values.shape, 2):
+        return CheckResult.not_applicable(name, "bounds of another shape (time.bounds says so)")
+    origin = edges.flat[0]
+    off = np.abs(as_seconds(values, origin) - as_seconds(edges, origin).mean(axis=1))
+    bad = np.flatnonzero(off > MIDDLE_TOLERANCE)
+    if not bad.size:
+        return CheckResult.ok(name)
+    return CheckResult.failed(
+        name,
+        f"{axis.out_name}: {bad.size} time(s) not in the middle of their bounds, e.g. "
+        f"{values[bad[0]]} is {off[bad[0]] / 86400.0:g} days off; the reader must give the middle",
+    )
+
+
+def _frequency(ds: xr.Dataset, spec: VariableSpec, axis: AxisSpec) -> CheckResult:
+    name = "time.frequency"
+    if spec.frequency not in STEP_DAYS:
+        return CheckResult.not_applicable(name, f"no step length known for {spec.frequency!r}")
+    bounds = f"{axis.out_name}_bnds"
+    if axis.bounds and bounds in ds.variables:
+        edges = as_seconds(np.asarray(ds[bounds].values))
+        days = (edges[:, 1] - edges[:, 0]) / 86400.0
+    elif axis.out_name in ds.variables and ds.sizes.get(axis.out_name, 0) > 1:
+        days = np.diff(as_seconds(np.asarray(ds[axis.out_name].values))) / 86400.0
+    else:
+        return CheckResult.not_applicable(name, "a single time without bounds")
+    var = ds[axis.out_name]
+    calendar = var.encoding.get("calendar", var.attrs.get("calendar"))
+    low, high = step_days(spec.frequency, calendar)
+    bad = days[(days < low - 1e-6) | (days > high + 1e-6)]
+    problems = []
+    if bad.size:
+        problems.append(
+            f"{bad.size} step(s) not {spec.frequency} ({low:g}-{high:g} days), e.g. {bad[0]:g} days"
+        )
+    return CheckResult.from_problems(name, problems)
+
+
+CHECKS = (
+    Check("time.attrs", _attrs, "time coordinate attributes, units and calendar"),
+    Check("time.increasing", _increasing, "times strictly increase"),
+    Check("time.bounds", _bounds, "time bounds present, contain their time, and touch"),
+    Check("time.middle", _middle, "each time is the middle of its bounds"),
+    Check("time.frequency", _frequency, "each step is as long as the frequency says"),
+)
+
+KIND = TimeKind()

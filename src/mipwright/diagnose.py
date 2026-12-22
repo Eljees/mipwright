@@ -1,0 +1,374 @@
+"""Diagnose a run file against the real input: every problem ``mipwright run`` would meet, in one
+pass, with nothing written.
+
+``run`` stops an output at its first failing stage. ``diagnose`` runs the same stages (``run``'s
+own functions) and goes on with every stage whose inputs exist, so a new model or recipe can be
+fixed in one pass instead of one error at a time:
+
+1. **recipe**: the recipe parses against the model's inputs; one grid; reader and grid provider
+   registered.
+2. **spec**: what CMIP asks for the output, from the grid's declared layout (no file needed).
+3. **identity**: the run file's identity, the grid label and the output's DRS path and global
+   attributes against the CMIP7 vocabularies (as ``write`` makes them; nothing written).
+4. **files**: every file the run needs; all missing ones listed.
+5. **read**: the reader's canonical dataset; per input its dimensions, units (and where they came
+   from when not the file), time steps and bounds; years read that the run leaves out.
+6. **years**: the data covers the run's years from start to end (a file missing at either end
+   leaves no gap for the reader to see). Time, units and finish don't wait for it.
+7. **time**: each input's time method (the file's, the model description's, or assumed
+   ``mean``, shown) is the one the output's ``cell_methods`` asks for (ADR 0015).
+8. **units**: the recipe's units convert to the spec's; nothing computed. Doesn't wait for time.
+9. **finish**: the recipe evaluated lazily and finished, every check run; the output path and
+   whether it exists already (``run`` refuses to overwrite).
+
+A stage that can't run says which earlier stage it waits for. Not checked: the written file.
+"""
+
+import dataclasses
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import xarray as xr
+
+from mipwright import canonical
+from mipwright.errors import MipwrightError, reported
+from mipwright.run import (
+    Finished,
+    Needs,
+    Plugins,
+    RunFile,
+    Timing,
+    check_time,
+    check_units,
+    check_years,
+    chosen_model,
+    cmip_versions,
+    compile_spec,
+    find_files,
+    finish_output,
+    needs,
+    read_inputs,
+    start_assumption,
+    time_mean_summary,
+    untested,
+)
+from mipwright.spec import vocab
+from mipwright.timemethod import assumption
+from mipwright.units import to_cf
+from mipwright.write import TRACKING_PREFIX, GridIdentity, global_attributes, path, time_range
+
+Status = Literal["ok", "failed", "skipped"]
+NOT_CHECKED = "the written file (diagnose writes nothing)"
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One stage of one output: ``ok``, ``failed`` with its problems, or ``skipped``.
+
+    >>> s = Stage.failed("files", MipwrightError("model", "1 input file(s) missing", ("a.nc",)))
+    >>> s.status, s.problems
+    ('failed', ('[model] 1 input file(s) missing', 'a.nc'))
+    >>> Stage.skipped("read", "files").notes
+    ('needs the files stage',)
+    """
+
+    name: str
+    status: Status
+    problems: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    @classmethod
+    def failed(cls, name: str, err: MipwrightError, notes: Sequence[str] = ()) -> Stage:
+        """A stage that raised ``err``, with every problem in it."""
+        return cls(name, "failed", (f"[{err.layer}] {err.message}", *err.problems), tuple(notes))
+
+    @classmethod
+    def skipped(cls, name: str, waits_for: str) -> Stage:
+        """A stage that can't run, because the stage ``waits_for`` failed."""
+        return cls(name, "skipped", notes=(f"needs the {waits_for} stage",))
+
+
+@dataclass(frozen=True)
+class OutputDiagnosis:
+    """Every stage of one output, in order."""
+
+    branded: str
+    stages: tuple[Stage, ...]
+
+    @property
+    def ok(self) -> bool:
+        """Whether nothing failed."""
+        return all(s.status == "ok" for s in self.stages)
+
+    def __getitem__(self, name: str) -> Stage:
+        return next(s for s in self.stages if s.name == name)
+
+
+@dataclass(frozen=True)
+class Diagnosis:
+    """The diagnosis of a run file: one entry per selected output."""
+
+    run_file: str
+    model: str
+    outputs: tuple[OutputDiagnosis, ...]
+    cmip: Mapping[str, str | bool]
+    note: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        """Whether nothing failed."""
+        return all(o.ok for o in self.outputs)
+
+    def __getitem__(self, branded: str) -> OutputDiagnosis:
+        return next(o for o in self.outputs if o.branded == branded)
+
+    def as_dict(self) -> dict[str, Any]:
+        """The same report as plain data, JSON-ready."""
+        return {
+            "run_file": self.run_file,
+            "model": self.model,
+            "cmip": dict(self.cmip),
+            "ok": self.ok,
+            "outputs": [
+                {
+                    "branded": o.branded,
+                    "ok": o.ok,
+                    "stages": [dataclasses.asdict(s) for s in o.stages],
+                }
+                for o in self.outputs
+            ],
+            "not_checked": [NOT_CHECKED],
+        }
+
+    def __str__(self) -> str:
+        lines = [f"diagnose {self.run_file} (model {self.model})"]
+        lines.append(
+            f"CMIP tables {self.cmip['tables']}, vocabulary {self.cmip['vocabulary']}, "
+            f"universe {self.cmip['universe']}"
+        )
+        if self.note:
+            lines.append(f"note: {self.note}")
+        for o in self.outputs:
+            lines.append(f"{'ok  ' if o.ok else 'FAIL'} {o.branded}")
+            for s in o.stages:
+                lines.append(f"  {s.name:<9}{s.status}")
+                lines += [f"    {p}" for p in s.problems]
+                lines += [f"    note: {n}" for n in s.notes]
+        lines.append(f"not checked: {NOT_CHECKED}")
+        return "\n".join(lines)
+
+
+def diagnose(
+    runfile: RunFile,
+    found: Plugins | None = None,
+    progress: Callable[[str], None] = lambda _: None,
+) -> Diagnosis:
+    """Run every stage of every selected output of ``runfile`` that can run; write nothing.
+
+    An unknown model or grid is raised (there is nothing to diagnose); every other problem is
+    reported.
+    """
+    found = found or Plugins.installed()
+    model = chosen_model(runfile, found)
+    outputs = []
+    for branded in runfile.select:
+        progress(branded)
+        outputs.append(OutputDiagnosis(branded, tuple(_stages(runfile, model, found, branded))))
+    return Diagnosis(str(runfile.path), model.name, tuple(outputs), cmip_versions(), untested())
+
+
+def _stages(runfile: RunFile, model: Any, found: Plugins, branded: str) -> list[Stage]:
+    stages: list[Stage] = []
+
+    def attempt(name: str, call: Callable[[], Any], notes: Callable[[Any], Sequence[str]]) -> Any:
+        try:
+            value = call()
+        except Exception as err:  # a damaged file or a plugin's bug: the next stages still run
+            stages.append(Stage.failed(name, reported(err)))
+            return None
+        try:
+            said = tuple(notes(value))
+        except Exception as err:  # such as no file name, for a label the identity stage refuses
+            said = (f"can't say more: {reported(err)}",)
+        stages.append(Stage(name, "ok", notes=said))
+        return value
+
+    def none(_: object) -> Sequence[str]:
+        return ()
+
+    need: Needs | None = attempt(
+        "recipe",
+        lambda: needs(runfile.recipes, model, found, branded),
+        lambda n: [f"{name}: stream {why}" for name, why in sorted(n.streams.items())],
+    )
+    if need is None:
+        later = ("spec", "identity", "files", "read", "years", "time", "units", "finish")
+        return [*stages, *(Stage.skipped(s, "recipe") for s in later)]
+
+    spec = attempt("spec", lambda: compile_spec(found, need), none)
+    if spec is None:
+        stages.append(Stage.skipped("identity", "spec"))
+    else:
+        attempt("identity", lambda: _identity(runfile, need, spec), none)
+
+    by_variable = attempt(
+        "files", lambda: find_files(runfile, model, found, need), lambda f: _file_notes(f)
+    )
+    data = None
+    if by_variable is None:
+        stages += [Stage.skipped("read", "files"), Stage.skipped("years", "files")]
+    else:
+        data = attempt(
+            "read",
+            lambda: read_inputs(model, found, need, by_variable),
+            lambda d: _read_notes(d, need, runfile.years),
+        )
+        if data is None:
+            stages.append(Stage.skipped("years", "read"))
+        else:
+            read = data
+            cut = attempt(
+                "years",
+                lambda: check_years(runfile, need, read),
+                lambda c: [*_cut_notes(read, c), *_start_notes(runfile, need, c)],
+            )
+            data = read if cut is None else cut  # failing, the later stages see what was read
+
+    if spec is None or data is None:
+        waits = "spec" if spec is None else "read"
+        return [*stages, *(Stage.skipped(s, waits) for s in ("time", "units", "finish"))]
+    timed = attempt("time", lambda: check_time(found, need, data, spec), _time_notes)
+    if attempt("units", lambda: check_units(found, need, data, spec), _units_notes) is None:
+        return [*stages, Stage.skipped("finish", "units")]
+    if timed is None:
+        return [*stages, Stage.skipped("finish", "time")]
+    attempt(
+        "finish",
+        lambda: _finished(found, need, data, spec, timed),
+        lambda finished: _output_notes(runfile, need, spec, finished.dataset),
+    )
+    return stages
+
+
+def _finished(found: Plugins, need: Needs, data: xr.Dataset, spec: Any, timing: Timing) -> Finished:
+    """The finished output; its file name's time range must exist, or ``run`` can't write it."""
+    finished = finish_output(found, need, data, spec, timing)
+    time_range(finished.dataset, spec.frequency)
+    return finished
+
+
+def _identity(runfile: RunFile, need: Needs, spec: Any) -> None:
+    """The DRS path and global attributes ``write`` would make, checked against the
+    vocabularies; raises with every attribute problem."""
+    grid = GridIdentity(need.grid.label, need.grid.description)
+    problems = []
+    try:
+        path(spec, runfile.identity, grid, time_range=None, version=runfile.version)
+    except MipwrightError as err:
+        problems += [err.message, *err.problems]
+    attrs = global_attributes(
+        spec,
+        runfile.identity,
+        grid,
+        tracking_id=TRACKING_PREFIX + "00000000-0000-0000-0000-000000000000",
+        creation_date=datetime.now(UTC),
+    )
+    problems += vocab.attribute_problems(attrs)
+    if problems:
+        raise MipwrightError(
+            "edge", f"{need.branded}: file name and global attributes", tuple(problems)
+        )
+
+
+def _file_notes(by_variable: Mapping[str, list[Any]]) -> list[str]:
+    notes = [f"{name}: {len(files)} file(s)" for name, files in sorted(by_variable.items())]
+    distinct = {f for files in by_variable.values() for f in files}
+    total = sum(len(files) for files in by_variable.values())
+    if len(distinct) < total:
+        notes.append(f"{len(distinct)} distinct file(s) for {total}: some hold several variables")
+    return notes
+
+
+def _read_notes(data: xr.Dataset, need: Needs, years: tuple[int, int]) -> list[str]:
+    notes = []
+    for name in sorted(need.recipe.inputs):
+        var = data[name]
+        sizes = ", ".join(f"{d}={n}" for d, n in var.sizes.items())
+        units = var.attrs.get("units")
+        source = var.attrs.get("units_source")
+        if source:
+            units = f"{units} ({source}: {var.attrs.get('units_note', '')})"
+        fill = var.attrs.get("missing_means")
+        filled = (
+            f"; missing means {fill:g} ({var.attrs.get('missing_note', '')})"
+            if fill is not None
+            else ""
+        )
+        notes.append(f"{name}: {sizes}; units {units}{filled}")
+    if canonical.TIME in data.dims:
+        times = [canonical.timestamp(t) for t in data[canonical.TIME].values]
+        bounds = "with" if canonical.TIME_BOUNDS in data else "without"
+        notes.append(f"time: {len(times)} steps, {times[0]} to {times[-1]}, {bounds} bounds")
+        held = sorted({t.year for t in times})
+        outside = [y for y in held if not years[0] <= y <= years[1]]
+        if outside:
+            notes.append(
+                f"the files hold {held[0]}-{held[-1]}; input.years takes {years[0]}-{years[1]}: "
+                f"{len(outside)} year(s) read that the run leaves out (the years stage cuts them)"
+            )
+    return notes
+
+
+def _cut_notes(read: xr.Dataset, cut: xr.Dataset) -> list[str]:
+    if canonical.TIME not in read.dims or cut.sizes[canonical.TIME] == read.sizes[canonical.TIME]:
+        return []
+    times = [canonical.timestamp(t) for t in cut[canonical.TIME].values]
+    return [
+        f"cut to the run: {len(times)} of {read.sizes[canonical.TIME]} time steps, "
+        f"{times[0]} to {times[-1]}"
+    ]
+
+
+def _start_notes(runfile: RunFile, need: Needs, cut: xr.Dataset) -> list[str]:
+    assumed = start_assumption(runfile, need, cut)
+    return [f"assumed start: {assumed}"] if assumed else []
+
+
+def _units_notes(value: tuple[Any, Any, list[str]]) -> list[str]:
+    units, convert, assumed = value
+    note = f"recipe gives {to_cf(units)}"
+    if (convert.scale, convert.offset) != (1.0, 0.0):
+        note += f"; converted by scale {convert.scale}, offset {convert.offset}"
+    return [note, *(f"assumed scale: {a}" for a in assumed)]
+
+
+def _time_notes(timing: Timing) -> list[str]:
+    methods = timing.methods
+    notes = [f"{n}: steps {s}" for n, s in sorted(timing.steps.items())]
+    notes += [f"{n}: {m.method} ({m.source})" for n, m in sorted(methods.items())]
+    notes += [
+        f"assumed time method: {a}" for n, m in sorted(methods.items()) if (a := assumption(n, m))
+    ]
+    if mean := time_mean_summary(timing.periods):
+        notes.append(
+            f"time_mean: {mean['periods']} {mean['to']} periods from {mean['input_steps']} "
+            f"input steps, {mean['from']} until {mean['until']}"
+        )
+    return notes
+
+
+def _output_notes(runfile: RunFile, need: Needs, spec: Any, ds: xr.Dataset) -> list[str]:
+    grid = GridIdentity(need.grid.label, need.grid.description)
+    target = runfile.output_root / path(
+        spec,
+        runfile.identity,
+        grid,
+        time_range=time_range(ds, spec.frequency),
+        version=runfile.version,
+    )
+    notes = [f"would write {target}"]
+    if target.exists():
+        notes.append("that file exists: run refuses to overwrite it")
+    return notes

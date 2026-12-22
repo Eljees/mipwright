@@ -1,0 +1,64 @@
+"""AWI-ESM3 recipes with inputs chosen so that the output can be worked out by hand: from the units
+the model description gives to the units of the CMIP7 table."""
+
+from importlib.resources import files
+from typing import cast
+
+import numpy as np
+import pytest
+import xarray as xr
+import yaml
+
+from mipwright import plugins
+from mipwright.kinds import AxisKind
+from mipwright.recipe import Operation, parse
+from mipwright.recipe.evaluate import evaluate
+from mipwright.spec.compile import compile_variable
+from mipwright.units import conversion
+
+OPS = {n: cast(Operation, op) for n, op in plugins.load("mipwright.operations").items()}
+CLAIMS = {n: cast(AxisKind, k).claims for n, k in plugins.load("mipwright.kinds").items()}
+RECIPES = yaml.safe_load((files("awiesm3") / "recipes.yaml").read_text())
+VARIABLES = yaml.safe_load((files("awiesm3") / "model.yaml").read_text())["variables"]
+# Not in the model description: the file's own units, and the mesh's
+UNITS = {"tisr": "J m-2", "tsr": "J m-2", "hnode": "m", "cell_thickness": "m"}
+UNITS |= {"level_area": "m2", "level_thickness": "m"}
+
+CASES = [
+    # (1 224 000 - 864 000) J m-2 in 3600 s
+    ("atmos.rsut.tavg-u-hxy-u.mon.glb", {"tisr": 1224000, "tsr": 864000}, 100.0),
+    # 86.4 mmol a day is 1e-3 mmol, 1e-6 mol a second; a mol of carbon is 0.012011 kg
+    ("ocnBgchem.intpp.tavg-u-hxy-sea.mon.glb", {"NPPn": 60, "NPPd": 26.4}, 1e-6),
+    ("ocnBgchem.intpbn.tavg-u-hxy-sea.mon.30S-90S", {"NNAn": 60, "NNAd": 26.4}, 1e-6),
+    ("ocnBgchem.fgco2.tavg-u-hxy-sea.mon.glb", {"CO2f": 86.4}, 1.2011e-8),
+    ("ocnBgchem.dissic.tavg-ol-hxy-sea.mon.glb", {"DIC": 2100}, 2.1),  # mmol
+    ("ocnBgchem.dfe.tavg-ol-hxy-sea.mon.glb", {"DFe": 0.5}, 5e-7),  # umol, whatever the file says
+    ("ocnBgchem.chl.tavg-ol-hxy-sea.mon.glb", {"PhyChl": 0.3, "DiaChl": 0.2}, 5e-7),  # mg to kg
+    ("ocnBgchem.zooc.tavg-ol-hxy-sea.day.glb", {"HetC": 1, "Zoo2C": 2, "Zoo3C": 4}, 0.007),
+    ("ocnBgchem.co3.tavg-ols-hxy-sea.day.glb", {"CO3": 0.2}, 0.2),  # already mol
+    ("ocean.volcello.ti-ol-hxy-sea.fx.glb", {"level_area": 2e8, "level_thickness": 5}, 1e9),
+    ("ocean.masscello.ti-ol-hxy-sea.fx.glb", {"cell_thickness": 10}, 10300.0),
+    ("seaIce.siconc.tavg-u-hxy-u.day.glb", {"a_ice": 0.25}, 25.0),
+]
+
+
+def units(name):
+    """The units the reader gives ``name`` its values in."""
+    declared = VARIABLES.get(name, {})
+    return declared.get("units_correction", {}).get("units") or declared.get("units") or UNITS[name]
+
+
+@pytest.mark.parametrize(("branded", "inputs", "want"), CASES, ids=[c[0] for c in CASES])
+def test_a_recipe_gives_the_number_worked_out_by_hand(branded, inputs, want):
+    cell = {"lat": ("cell", [0.0]), "lon": ("cell", [0.0])}
+    data = xr.Dataset(coords=cell)
+    for name, value in inputs.items():
+        data[name] = ("cell", np.array([float(value)]), {"units": units(name)})
+        if name in ("tisr", "tsr"):
+            data[name].attrs["accumulated"] = "1h"
+    spec = compile_variable(
+        branded, horizontal="unstructured_xy", kinds=CLAIMS, levels={"olevel": "depth_coord"}
+    )
+    out = evaluate(parse(RECIPES[branded], set(inputs), OPS), data, OPS, "out")["out"]
+    got = conversion(out.attrs["units"], spec.units, layer="finish").apply(out)
+    assert got.values.tolist() == pytest.approx([want], rel=1e-12)

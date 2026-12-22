@@ -1,0 +1,619 @@
+import dataclasses
+from typing import cast
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+from helpers import LEVELS_HPA, canonical_data, native_data
+
+from mipwright import plugins
+from mipwright.errors import MipwrightError
+from mipwright.kinds import AxisKind, bounds_problems
+from mipwright.kinds.regular_xy import edges
+from mipwright.spec import tables
+from mipwright.spec.compile import _axis, compile_variable
+
+KINDS = {n: cast(AxisKind, k) for n, k in plugins.load("mipwright.kinds").items()}
+CLAIMS = {name: kind.claims for name, kind in KINDS.items()}
+
+
+def spec(branded):
+    return compile_variable(branded, horizontal="regular_xy", kinds=CLAIMS)
+
+
+def finish(ds, s):
+    for axis in s.axes:
+        ds = KINDS[axis.kind].finish(ds, s, axis)
+    return ds
+
+
+def results(ds, s):
+    return {
+        r.name: r
+        for axis in s.axes
+        for check in KINDS[axis.kind].checks()
+        for r in [check(ds, s, axis)]
+    }
+
+
+def failures(ds, s):
+    return {name: r.messages for name, r in results(ds, s).items() if r.status == "fail"}
+
+
+# Registration and claims
+
+
+def test_the_kinds_are_registered_and_fit_the_protocol():
+    assert sorted(KINDS) == ["depth", "pressure", "regular_xy", "scalar", "time", "unstructured_xy"]
+    for name, kind in KINDS.items():
+        assert isinstance(kind, AxisKind)
+        assert kind.name == name
+
+
+def test_no_table_axis_is_claimed_twice():
+    for name, entry in sorted(tables._table("coordinate")["axis_entry"].items()):
+        takers = [k for k, claim in CLAIMS.items() if claim(name, entry)]
+        assert len(takers) <= 1, (name, takers)
+
+
+@pytest.mark.parametrize(
+    ("branded", "kinds"),
+    [
+        ("atmos.tas.tavg-h2m-hxy-u.mon.glb", ["regular_xy", "time", "scalar"]),
+        ("atmos.rsut.tavg-u-hxy-u.mon.glb", ["regular_xy", "time"]),
+        ("atmos.ta.tavg-p19-hxy-air.mon.glb", ["regular_xy", "pressure", "time"]),
+    ],
+)
+def test_phase_1_variables_compile_with_the_real_kinds(branded, kinds):
+    assert [a.kind for a in spec(branded).axes] == kinds
+
+
+# Finished outputs pass their checks
+
+
+@pytest.mark.parametrize(
+    ("branded", "levels"),
+    [
+        ("atmos.tas.tavg-h2m-hxy-u.mon.glb", None),
+        ("atmos.rsut.tavg-u-hxy-u.mon.glb", None),
+        ("atmos.ta.tavg-p19-hxy-air.mon.glb", LEVELS_HPA),
+    ],
+)
+def test_finished_data_passes_every_check(branded, levels):
+    s = spec(branded)
+    done = finish(canonical_data(levels=levels), s)
+    assert failures(done, s) == {}
+
+
+def test_checks_never_read_the_data(no_reads):
+    s = spec("atmos.ta.tavg-p19-hxy-air.mon.glb")
+    done = finish(canonical_data(levels=LEVELS_HPA), s)
+    done["x"] = xr.Variable(done["x"].dims, no_reads(done["x"].shape), done["x"].attrs)
+    assert failures(done, s) == {}
+
+
+# time
+
+
+def test_time_is_written_in_days_with_the_model_calendar():
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    done = finish(canonical_data(calendar="proleptic_gregorian"), s)
+    assert done["time"].encoding == {
+        "units": "days since 1850-01-01",
+        "calendar": "proleptic_gregorian",
+        "dtype": "float64",
+    }
+    assert done["time"].attrs["bounds"] == "time_bnds"
+    assert done["time_bnds"].dims == ("time", "bnds")
+    assert "time_bounds" not in done
+
+
+def test_gregorian_is_written_as_proleptic_gregorian_after_1582():
+    """Found by the official checker first (ATTR004, TIME003a): CF deprecates gregorian, CMIP7
+    recommends proleptic_gregorian; from 1582-10-15 on the numbers are the same."""
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    for calendar in ("gregorian", "standard"):
+        done = finish(canonical_data(calendar=calendar), s)
+        assert done["time"].encoding["calendar"] == "proleptic_gregorian"
+        assert done["time_bnds"].encoding["calendar"] == "proleptic_gregorian"
+
+
+def test_a_deprecated_calendar_name_fails_the_check():
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    done = finish(canonical_data(), s)
+    done["time"].encoding["calendar"] = "gregorian"
+    assert "time.attrs" in failures(done, s)
+
+
+@pytest.mark.parametrize("calendar", ["366_day", "all_leap", "utc", "tai"])
+def test_calendars_cmor_refuses_fail_the_check(calendar):
+    s = spec("atmos.tas.tavg-h2m-hxy-u.mon.glb")
+    done = finish(canonical_data(calendar=calendar), s)
+    (message,) = failures(done, s)["time.attrs"]
+    assert f"calendar '{calendar}' is not one CMIP takes" in message
+
+
+def test_a_time_off_the_middle_of_its_bounds_fails_the_check():
+    s = spec("atmos.tas.tavg-h2m-hxy-u.mon.glb")
+    ds = canonical_data()
+    encoding = dict(ds["time"].encoding)
+    ds = ds.assign_coords(time=ds["time"].values + np.timedelta64(5, "D"))
+    ds["time"].encoding = encoding
+    found = failures(finish(ds, s), s)
+    assert list(found) == ["time.middle"]  # still inside the bounds
+    assert "3 time(s) not in the middle of their bounds" in found["time.middle"][0]
+    assert "is 5 days off" in found["time.middle"][0]
+
+
+def test_a_time_off_the_middle_by_rounding_is_fine():
+    s = spec("atmos.tas.tavg-h2m-hxy-u.mon.glb")
+    ds = canonical_data()
+    encoding = dict(ds["time"].encoding)
+    ds = ds.assign_coords(time=ds["time"].values + np.timedelta64(500, "ms"))
+    ds["time"].encoding = encoding
+    assert failures(finish(ds, s), s) == {}
+
+
+def test_longitude_cells_over_more_than_a_circle_fail_the_check():
+    s = spec("atmos.tas.tavg-h2m-hxy-u.mon.glb")
+    ds = canonical_data().assign_coords(lon=[0.0, 170.0, 340.0])
+    found = failures(finish(ds, s), s)
+    assert found == {"regular_xy.bounds": ("lon_bnds: cells span 510 degrees, more than a circle",)}
+
+
+def test_rounded_longitudes_of_a_full_circle_pass():
+    s = spec("atmos.tas.tavg-h2m-hxy-u.mon.glb")
+    ds = canonical_data().isel(lon=[0] * 1080)
+    ds = ds.assign_coords(lon=(np.arange(1080) / 3).astype("float32"))
+    assert failures(finish(ds, s), s) == {}
+
+
+def test_time_bounds_are_never_made_up():
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    with pytest.raises(MipwrightError, match="asks for time bounds and the data has none"):
+        finish(canonical_data(bounds=False), s)
+
+
+def test_time_needs_the_calendar_from_the_reader():
+    ds = canonical_data()
+    ds["time"].encoding = {}
+    with pytest.raises(MipwrightError, match="time has no calendar"):
+        finish(ds, spec("atmos.rsut.tavg-u-hxy-u.mon.glb"))
+
+
+def test_daily_data_is_not_monthly():
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    ds = canonical_data()
+    days = pd.date_range("1850-01-01", periods=4, freq="D").values
+    ds = ds.assign_coords(time=days[:-1] + np.timedelta64(12, "h"))
+    ds["time"].encoding = {"calendar": "standard"}
+    ds["time_bounds"] = (("time", "bound"), np.stack([days[:-1], days[1:]], axis=1))
+    assert "time.frequency" in failures(finish(ds, s), s)
+
+
+def test_years_of_the_360_day_calendar_pass_the_frequency_check():
+    s = dataclasses.replace(spec("atmos.rsut.tavg-u-hxy-u.mon.glb"), frequency="yr")
+    edges = xr.date_range("1850-01-01", periods=4, freq="360D", calendar="360_day", use_cftime=True)
+    ds = canonical_data(months=3).drop_vars("time_bounds")
+    ds = ds.assign_coords(time=edges[:-1] + (edges[1] - edges[0]) / 2)
+    ds["time_bounds"] = (("time", "bound"), np.stack([edges[:-1], edges[1:]], axis=1))
+    ds["time"].encoding = {"calendar": "360_day"}
+    assert failures(finish(ds, s), s) == {}
+
+
+def test_a_lost_attribute_is_found():
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    done = finish(canonical_data(), s)
+    del done["time"].attrs["standard_name"]
+    assert failures(done, s) == {"time.attrs": ("time: standard_name is None, expected 'time'",)}
+
+
+# regular_xy
+
+
+def test_lon_wraps_and_both_axes_sort_with_the_data():
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    ds = canonical_data()
+    marker = float(ds["x"].sel(lat=60.0, lon=-120.0).isel(time=0))
+    done = finish(ds, s)
+    assert done["lon"].values.tolist() == [0.0, 120.0, 240.0]
+    assert done["lat"].values.tolist() == [-60.0, 0.0, 60.0]
+    assert float(done["x"].sel(lat=60.0, lon=240.0).isel(time=0)) == marker
+    assert done["lat_bnds"].values.tolist() == [[-90.0, -30.0], [-30.0, 30.0], [30.0, 90.0]]
+    assert done["lat"].dtype == np.float64
+
+
+def test_float32_lat_lon_are_read_as_their_decimals():
+    s = spec("atmos.rsut.tavg-u-hxy-u.mon.glb")
+    ds = canonical_data()
+    ds = ds.assign_coords(
+        lat=ds["lat"].astype("float32") + np.float32(0.45),
+        lon=ds["lon"].astype("float32") + np.float32(0.45),
+    )
+    done = finish(ds, s)
+    assert done["lat"].values.tolist() == [-59.55, 0.45, 60.45]
+    assert done["lon"].values.tolist() == [0.45, 120.45, 240.45]
+    assert done["lon_bnds"].values[0].tolist() == [-59.55, 60.45]
+
+
+def test_edges_of_a_single_point_are_refused():
+    with pytest.raises(MipwrightError, match="single grid point"):
+        edges(np.array([0.0]))
+
+
+# pressure
+
+
+def test_pressure_levels_in_pa_in_table_order_without_extras():
+    s = spec("atmos.ta.tavg-p19-hxy-air.mon.glb")
+    done = finish(canonical_data(levels=LEVELS_HPA), s)
+    assert done["plev"].values.tolist() == list(s.axis("pressure").values or ())
+    assert done["plev"].attrs["units"] == "Pa"
+    # the data moved with its level: 1000 hPa is the last canonical level and the first output one
+    src = canonical_data(levels=LEVELS_HPA)["x"].sel(level=1000.0)
+    np.testing.assert_array_equal(
+        done["x"].isel(plev=0).sel(lat=0.0, lon=0.0), src.sel(lat=0.0, lon=0.0)
+    )
+
+
+def test_missing_pressure_levels_are_listed():
+    s = spec("atmos.ta.tavg-p19-hxy-air.mon.glb")
+    with pytest.raises(
+        MipwrightError, match=r"2 requested level\(s\) not in the data \(Pa\): 92500, 100$"
+    ):
+        finish(canonical_data(levels=[v for v in LEVELS_HPA if v not in (925, 1)]), s)
+
+
+def test_levels_of_another_kind_are_refused():
+    ds = canonical_data(levels=LEVELS_HPA)
+    ds["level"].attrs["level_kind"] = "height"
+    with pytest.raises(MipwrightError, match="level_kind is 'height'"):
+        finish(ds, spec("atmos.ta.tavg-p19-hxy-air.mon.glb"))
+
+
+def test_reversed_levels_fail_the_check():
+    s = spec("atmos.ta.tavg-p19-hxy-air.mon.glb")
+    done = finish(canonical_data(levels=LEVELS_HPA), s)
+    done = done.isel(plev=slice(None, None, -1))
+    assert "pressure.values" in failures(done, s)
+
+
+# scalar
+
+
+def test_height_is_a_scalar_coordinate():
+    s = spec("atmos.tas.tavg-h2m-hxy-u.mon.glb")
+    done = finish(canonical_data(), s)
+    assert done["height"].ndim == 0
+    assert float(done["height"]) == 2.0
+    assert done["height"].attrs == {
+        "standard_name": "height",
+        "long_name": "height",
+        "units": "m",
+        "axis": "Z",
+        "positive": "up",
+    }
+
+
+def test_wrong_scalar_value_fails_the_check():
+    s = spec("atmos.tas.tavg-h2m-hxy-u.mon.glb")
+    done = finish(canonical_data(), s)
+    done = done.assign_coords(height=done["height"].copy(data=10.0))
+    assert failures(done, s) == {"scalar.value": ("height: 10, expected 2",)}
+
+
+DFE_SURFACE = "ocnBgchem.dfe.tavg-ols-hxy-sea.mon.glb"
+
+
+def test_ocean_surface_is_a_character_scalar():
+    s = spec(DFE_SURFACE)
+    assert s.axis("scalar").value == "ocean_surface_layer"
+    done = finish(canonical_data(), s)
+    assert done["seasurface"].ndim == 0
+    assert done["seasurface"].values.item() == b"ocean_surface_layer"
+    assert done["seasurface"].attrs == {"long_name": "Ocean surface coordinate"}
+    assert done["seasurface"].encoding == {"dtype": "S1", "char_dim_name": "strlen"}
+    assert failures(done, s) == {}
+
+
+def test_wrong_character_value_fails_the_check():
+    s = spec(DFE_SURFACE)
+    done = finish(canonical_data(), s)
+    done = done.assign_coords(seasurface=done["seasurface"].copy(data=np.bytes_(b"sea_floor")))
+    assert failures(done, s) == {
+        "scalar.value": ("seasurface: 'sea_floor', expected 'ocean_surface_layer'",)
+    }
+
+
+def test_every_ocean_surface_output_compiles():
+    entries = tables._table("ocnBgchem")["variable_entry"]
+    surface = {
+        f"ocnBgchem.{n.replace('_', '.', 1)}"
+        for n, e in entries.items()
+        if "osurf" in e["dimensions"]
+    }
+    outputs = sorted(c for c in tables._descriptions() if ".".join(c.split(".")[:3]) in surface)
+    assert len(surface) == 32 and len(outputs) >= 32
+    for branded in outputs:
+        assert spec(branded).axis("scalar").value == "ocean_surface_layer", branded
+
+
+# unstructured_xy
+
+TASMAX = "atmos.tas.tmax-h2m-hxy-u.day.glb"
+
+
+def native_spec(branded=TASMAX):
+    return compile_variable(branded, horizontal="unstructured_xy", kinds=CLAIMS)
+
+
+def test_tasmax_compiles_with_one_horizontal_axis():
+    assert [a.kind for a in native_spec().axes] == ["unstructured_xy", "time", "scalar"]
+
+
+def test_native_finish_writes_the_cmor_unstructured_layout():
+    s = native_spec()
+    done = finish(native_data(), s)
+    assert done["x"].dims == ("time", "i")
+    assert done["i"].values.tolist() == [0, 1, 2, 3]
+    assert done["i"].attrs == {"long_name": "cell index along first dimension", "units": "1"}
+    assert done["latitude"].dims == done["longitude"].dims == ("i",)
+    assert done["vertices_latitude"].dims == ("i", "vertices")
+    assert done["longitude"].attrs == {
+        "standard_name": "longitude",
+        "long_name": "longitude",
+        "units": "degrees_east",
+        "bounds": "vertices_longitude",
+    }
+    assert done["longitude"].values.tolist() == [225.0, 315.0, 45.0, 135.0]  # wrapped, not sorted
+    assert not {"lat", "lon", "cell", "lat_vertices", "lon_vertices"} & set(done.variables)
+    assert failures(done, s) == {}
+
+
+def test_native_cell_order_is_kept():
+    s = native_spec()
+    ds = native_data()
+    done = finish(ds, s)
+    assert done["x"].values.tolist() == ds["x"].values.tolist()
+
+
+def test_native_float32_coordinates_are_read_as_their_decimals():
+    s = native_spec()
+    ds = native_data()
+    ds = ds.assign_coords(lat=ds["lat"].astype("float32") + np.float32(0.45))
+    done = finish(ds, s)
+    assert done["latitude"].dtype == np.float64
+    assert done["latitude"].values.tolist() == [0.45] * 4
+
+
+def test_native_corners_are_never_made_up():
+    with pytest.raises(MipwrightError, match="the reader must provide them"):
+        finish(native_data(vertices=False), native_spec())
+
+
+def test_native_checks_find_a_centre_outside_its_cell_and_an_axis_attribute():
+    s = native_spec()
+    done = finish(native_data(), s)
+    done["latitude"].values[0] = 40.0
+    done["longitude"].attrs["axis"] = "X"
+    found = failures(done, s)
+    assert found["unstructured_xy.vertices"] == (
+        "latitude: 1 centre(s) outside their cell's corners",
+    )
+    assert found["unstructured_xy.attrs"] == (
+        "longitude: has an axis attribute, but it is auxiliary",
+    )
+
+
+def test_native_checks_never_read_the_data(no_reads):
+    s = native_spec()
+    done = finish(native_data(), s)
+    done["x"] = xr.Variable(done["x"].dims, no_reads(done["x"].shape), done["x"].attrs)
+    assert failures(done, s) == {}
+
+
+def test_native_cells_across_0e_keep_their_shape():
+    """Found on the real g235 grid (Levante, Phase 2): corners wrapped one by one into [0, 360)
+    gave a cell at 0 E corners 9 and 351, a cell 342 degrees wide."""
+    s = native_spec()
+    ds = native_data()
+    ds = ds.assign_coords(lon=("cell", [0.0, 90.0, 180.0, 270.0]))
+    ds["lon_vertices"] = (("cell", "vertex"), [[9.0, 9.0, 351.0, 351.0]] + [[0.0] * 4] * 3)
+    ds["lon_vertices"].values[1:] = ds["lon"].values[1:, None] + [-45.0, 45.0, 45.0, -45.0]
+    done = finish(ds, s)
+    assert done["vertices_longitude"].values[0].tolist() == [9.0, 9.0, -9.0, -9.0]
+    assert done["vertices_longitude"].values[3].tolist() == [225.0, 315.0, 315.0, 225.0]
+    assert failures(done, s) == {}
+    done["vertices_longitude"].values[0, 2] = 351.0
+    assert failures(done, s) == {
+        "unstructured_xy.vertices": (
+            "vertices_longitude: 1 cell(s) with a corner over 180 deg away",
+        )
+    }
+
+
+# depth
+
+DISSIC = "ocnBgchem.dissic.tavg-ol-hxy-sea.mon.glb"
+INTERFACES = [0.0, 5.0, 10.0, 20.0]
+
+
+def ocean_spec(branded=DISSIC):
+    return compile_variable(
+        branded, horizontal="unstructured_xy", kinds=CLAIMS, levels={"olevel": "depth_coord"}
+    )
+
+
+def ocean_data(bounds=True, positive="down", units="m"):
+    """FESOM-like canonical data: (time, cell, level), level mid-points positive down."""
+    ds = native_data()
+    starts = np.array(["1850-01-01", "1850-02-01", "1850-03-01", "1850-04-01"], "datetime64[ns]")
+    ds = ds.assign_coords(time=starts[:-1] + (starts[1:] - starts[:-1]) / 2)
+    ds["time_bounds"] = (("time", "bound"), np.stack([starts[:-1], starts[1:]], axis=1))
+    ds["time"].encoding = {"calendar": "standard"}
+    edges = np.array(INTERFACES)
+    mid = (edges[:-1] + edges[1:]) / 2
+    sign = -1.0 if positive == "up" else 1.0
+    scale = 100.0 if units == "cm" else 1.0
+    x = np.arange(3 * 4 * 3, dtype="float32").reshape(3, 4, 3)
+    ds["x"] = (("time", "cell", "level"), x, {"units": "mol m-3"})
+    ds = ds.assign_coords(
+        level=(
+            "level",
+            sign * scale * mid,
+            {"units": units, "positive": positive, "level_kind": "depth"},
+        )
+    )
+    if bounds:
+        edges = np.stack([INTERFACES[:-1], INTERFACES[1:]], axis=1)
+        ds["level_bounds"] = (("level", "bound"), sign * scale * edges)
+    return ds
+
+
+def test_ocean_spec_takes_depth_for_olevel():
+    s = ocean_spec()
+    assert [a.kind for a in s.axes] == ["unstructured_xy", "depth", "time"]
+
+
+def test_depth_levels_and_bounds_from_the_data():
+    s = ocean_spec()
+    done = finish(ocean_data(), s)
+    assert done["lev"].values.tolist() == [2.5, 7.5, 15.0]
+    assert done["lev_bnds"].values.tolist() == [[0.0, 5.0], [5.0, 10.0], [10.0, 20.0]]
+    assert done["lev"].attrs["positive"] == "down"
+    assert done["lev"].attrs["bounds"] == "lev_bnds"
+    assert "level_bounds" not in done
+    assert failures(done, s) == {}
+
+
+def test_depth_positive_up_in_cm_is_turned_down_in_m_with_the_data():
+    s = ocean_spec()
+    ds = ocean_data(positive="up", units="cm")
+    done = finish(ds, s)
+    assert done["lev"].values.tolist() == [2.5, 7.5, 15.0]
+    assert done["lev_bnds"].values.tolist() == [[0.0, 5.0], [5.0, 10.0], [10.0, 20.0]]
+    top = done["x"].sel(lev=2.5).isel(time=0).values.tolist()
+    assert top == ds["x"].isel(level=0, time=0).values.tolist()
+    assert failures(done, s) == {}
+
+
+def test_depth_bounds_are_never_made_up():
+    with pytest.raises(MipwrightError, match="grid provider"):
+        finish(ocean_data(bounds=False), ocean_spec())
+
+
+def test_depth_refuses_pressure_levels():
+    ds = ocean_data()
+    ds["level"].attrs["level_kind"] = "pressure"
+    with pytest.raises(MipwrightError, match="level_kind is 'pressure'"):
+        finish(ds, ocean_spec())
+
+
+def test_depth_checks_find_gaps_and_negative_depths():
+    s = ocean_spec()
+    done = finish(ocean_data(), s)
+    done["lev_bnds"].values[1, 0] = 6.0
+    done["lev_bnds"].values[0, 0] = -1.0
+    assert failures(done, s) == {
+        "depth.values": ("lev_bnds: -1 below 0.0",),
+        "depth.bounds": ("lev_bnds: cells don't touch (upper bound != next lower bound)",),
+    }
+
+
+def test_a_cell_around_the_pole_reaches_beyond_its_corners():
+    """A cell around the pole: its centre is nearer the pole than every corner (CORE3 node
+    96790 at 89.96 N); a centre beyond the corners elsewhere is still found."""
+    s = native_spec()
+    ds = native_data()
+    ring = np.array([0.0, 90.0, 180.0, 270.0])
+    lat_v, lon_v = ds["lat_vertices"].values.copy(), ds["lon_vertices"].values.copy()
+    lat_v[0], lon_v[0] = 89.8, ring
+    ds = ds.assign_coords(
+        lat=ds["lat"].copy(data=np.r_[89.96, ds["lat"].values[1:]]),
+        lon=ds["lon"].copy(data=np.r_[-4.0, ds["lon"].values[1:]]),
+        lat_vertices=ds["lat_vertices"].copy(data=lat_v),
+        lon_vertices=ds["lon_vertices"].copy(data=lon_v),
+    )
+    assert failures(finish(ds, s), s) == {}
+    lat_v[0], lon_v[0] = 89.8, [0.0, 10.0, 20.0, 10.0]  # no turn: not around the pole
+    ds = ds.assign_coords(
+        lat_vertices=ds["lat_vertices"].copy(data=lat_v),
+        lon_vertices=ds["lon_vertices"].copy(data=lon_v),
+    )
+    assert failures(finish(ds, s), s) == {
+        "unstructured_xy.vertices": ("latitude: 1 centre(s) outside their cell's corners",)
+    }
+
+
+def axis_with_bounds(values, edges):
+    ds = xr.Dataset({"t_bnds": (("t", "bnds"), edges)}, coords={"t": values})
+    ds["t"].attrs["bounds"] = "t_bnds"
+    return ds
+
+
+@pytest.mark.parametrize("years", [1, 12])
+def test_a_missing_hour_is_found_however_long_the_run(years):
+    """The tolerance was relative to the seconds since the start: a gap of an hour passed after
+    11 years of hourly data."""
+    starts = pd.date_range("1850-01-01", periods=years * 365 * 24, freq="h").values
+    keep = np.delete(np.arange(len(starts)), len(starts) - 10)
+    ds = axis_with_bounds(
+        starts[keep] + np.timedelta64(30, "m"),
+        np.stack([starts[keep], starts[keep] + np.timedelta64(1, "h")], axis=1),
+    )
+    assert bounds_problems(ds, "t", "t_bnds") == [
+        "t_bnds: cells don't touch (upper bound != next lower bound)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("branded", "name", "value", "bounds"),
+    [
+        ("ocean.thetao.tavg-d300m-hxy-sea.mon.glb", "depth", 150.0, [0.0, 300.0]),
+        ("atmos.clcalipso.tavg-560hPa-hxy-air.mon.glb", "plev", 56000.0, [68000.0, 44000.0]),
+    ],
+)
+def test_a_layer_is_written_with_the_tables_bounds(branded, name, value, bounds):
+    s = spec(branded)
+    done = finish(canonical_data(), s)
+    assert done[name].item() == value
+    assert done[name].attrs["bounds"] == f"{name}_bnds"
+    assert done[f"{name}_bnds"].dims == ("bnds",)
+    assert done[f"{name}_bnds"].values.tolist() == bounds
+    assert failures(done, s) == {}
+    missing = done.drop_vars(f"{name}_bnds")
+    assert failures(missing, s) == {"scalar.value": (f"{name}_bnds: None, expected {bounds}",)}
+    done[f"{name}_bnds"].values[1] = 1.0
+    assert "scalar.value" in failures(done, s)
+
+
+def test_every_scalar_that_must_have_bounds_gets_them_from_the_table():
+    entries = tables._table("coordinate")["axis_entry"]
+    layers = {n for n, e in entries.items() if e["value"] and e["must_have_bounds"] == "yes"}
+    assert len(layers) == 10
+    for name in layers:
+        axis = _axis(name, entries[name], kind="scalar")
+        assert axis.bounds_values is not None, name
+        assert min(axis.bounds_values) <= float(cast(float, axis.value)) <= max(axis.bounds_values)
+
+
+@pytest.mark.parametrize("name", ["lat", "lon", "lat_vertices", "lon_vertices"])
+def test_a_cell_without_a_centre_or_corner_fails(name):
+    s = native_spec()
+    ds = native_data()
+    values = ds[name].values.copy()
+    values[1] = np.nan
+    ds[name] = ds[name].copy(data=values)
+    assert any("missing value" in m for ms in failures(finish(ds, s), s).values() for m in ms)
+
+
+def test_bounds_with_missing_values_fail():
+    ds = axis_with_bounds([1.0, 2.0], [[0.5, 1.5], [1.5, np.nan]])
+    assert bounds_problems(ds, "t", "t_bnds") == ["t: 1 missing value(s) in it or its bounds"]
+
+
+def test_a_character_axis_keeps_the_text_it_requests():
+    """Turning the basins into numbers was a ValueError for a kind that takes the axis."""
+    axis = _axis("basin", tables._table("coordinate")["axis_entry"]["basin"], kind="basin")
+    assert axis.values is not None and all(isinstance(v, str) for v in axis.values)

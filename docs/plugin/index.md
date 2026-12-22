@@ -1,0 +1,58 @@
+---
+hide:
+  - toc
+---
+
+# Adding your model
+
+mipwright has no model in it. Everything it knows about a model comes from a **plugin**: a small
+Python package, mostly YAML, with one piece of code that reads the model's files. This guide
+builds one, step by step, for a real model.
+
+## The example: AWI-ESM3
+
+AWI-ESM3 couples the OpenIFS atmosphere with the FESOM2 ocean and sea ice, and REcoM's
+biogeochemistry runs inside FESOM. All three write their output through XIOS. The atmosphere
+writes on a regular grid that XIOS remapped, except the daily extremes, which stay on the
+native grid. The ocean writes on FESOM's unstructured mesh. So one plugin has to deal with three
+grids, files from hourly to monthly, accumulated fields and units that aren't CF. That covers most
+of what you'll meet in your own model.
+
+The finished plugin is `examples/awiesm3` in the repository. Every snippet and every output on
+these pages comes from it, run on a small sample laid out like the real files.
+
+## What you write
+
+| File | What it holds | Who knows it best |
+|------|---------------|-------------------|
+| `pyproject.toml` | the package and its entry points | plugin author |
+| `model.yaml` | what the model writes: grids, streams, variables, units facts | model expert |
+| `reader.py` | the model's files to mipwright's canonical form | plugin author |
+| `recipes.yaml` | one expression per CMIP7 output | scientist |
+| `run.yaml` | one run: who made it, where the files are, which years | whoever runs it |
+| `tests/` | small files laid out like the model's, and the conformance test | plugin author |
+
+Only `reader.py` is real code, and a model with an unusual grid adds a grid provider next to it.
+The rest is data, so the people who know the model can read and check it.
+
+## How it goes
+
+You won't get a plugin right on the first try, and you don't have to. mipwright gives you two
+checks that tell you what's wrong and where. The **conformance kit** runs in your tests on small
+files and takes seconds. `mipwright diagnose` then runs on the real output, where it lives. You
+go round this loop until both are clean:
+
+<figure class="mw-figure">
+--8<-- "i12-plugin-loop.svg"
+<figcaption>Write, check on small files, check on the real output, fix. Every problem says in
+brackets which part is at fault, so you know which file to open.</figcaption>
+</figure>
+
+The guide follows the loop:
+
+1. [A package with entry points](package.md): how mipwright finds your plugin.
+2. [Describing the model](model.md): `model.yaml`, the facts about what the model writes.
+3. [The reader](reader.md): from the model's files to canonical form.
+4. [Recipes and reviews](recipes.md): the science, and the things files can't tell.
+5. [Test files and the conformance kit](testing.md): the fast half of the loop.
+6. [The first real run](first-run.md): `mipwright diagnose` on real output, then `mipwright run`.

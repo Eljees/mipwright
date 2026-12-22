@@ -1,0 +1,182 @@
+"""The built-in recipe operations, registered under ``mipwright.operations`` like any plugin's.
+
+- ``deaccumulate(x)``: a field summed over each model step, as a rate: divided by the
+  accumulation period in seconds, which the model description gives (``accumulated: 1h``) and
+  the reader puts on the data; ``period="6h"`` overrides it for one recipe. Units gain ``s-1``.
+- ``scale(x, factor=12.011, units="g mol-1")``: multiply by a number that has units (a molar
+  mass); a plain number needs no operation (``x * 1000``).
+- ``time_mean(x)``: the mean over each period of the output's frequency (a month for ``mon``),
+  weighted by step length, with new time bounds (``recipe.timemean``, ADR 0017). The period is
+  the output's, not written in the recipe. Units unchanged.
+- ``surface_layer(x)``: the model's uppermost ocean layer of depth-level data, as it is: no
+  interpolation to a depth, no integral (ADR 0018). The level dimension goes. Units unchanged.
+- ``above_surface(x, surface_pressure)``: pressure-level data where there is air; missing where
+  the level's pressure is higher than the surface pressure, so below the ground (ADR 0025).
+  Units unchanged.
+- ``wind_speed``, ``relative_humidity``, ``specific_humidity``: see ``recipe.air`` (ADR 0026).
+
+>>> import xarray as xr
+>>> ssrd = xr.DataArray([3600.0, 7200.0], attrs={"units": "J m-2", "accumulated": "1h"})
+>>> deaccumulate(ssrd).values.tolist()
+[1.0, 2.0]
+>>> from mipwright.units import to_cf
+>>> to_cf(DEACCUMULATE.units(parse("J m-2", layer="recipe")))
+'J m-2 s-1'
+>>> seconds("6h"), seconds("1d"), seconds("900s")
+(21600.0, 86400.0, 900.0)
+>>> depth = {"positive": "down", "level_kind": "depth"}
+>>> level = xr.DataArray([5.0, 15.0], dims="level", attrs=depth)
+>>> dfe = xr.DataArray([[0.4, 0.6]], dims=("cell", "level"), coords={"level": level})
+>>> surface_layer(dfe).values.tolist()
+[0.4]
+>>> pressure = {"units": "hPa", "positive": "down", "level_kind": "pressure"}
+>>> level = xr.DataArray([925.0, 500.0], dims="level", attrs=pressure)
+>>> ta = xr.DataArray([[280.0, 250.0]], dims=("cell", "level"), coords={"level": level})
+>>> sp = xr.DataArray([85000.0], dims="cell", attrs={"units": "Pa"})
+>>> above_surface(ta, sp).values.tolist()
+[[nan, 250.0]]
+"""
+
+import xarray as xr
+
+from mipwright import canonical
+from mipwright.errors import MipwrightError
+from mipwright.recipe import Operation
+from mipwright.recipe.air import RELATIVE_HUMIDITY, SPECIFIC_HUMIDITY, WIND_SPEED
+from mipwright.recipe.timemean import Periods, mean
+from mipwright.units import Unit, conversion, parse, seconds, to_cf
+
+
+def deaccumulate(x: xr.DataArray, period: str | None = None) -> xr.DataArray:
+    """``x`` divided by its accumulation period; the result is no longer accumulated."""
+    period = period or x.attrs.get(canonical.ACCUMULATED)
+    if not period:
+        raise MipwrightError(
+            "recipe",
+            f"deaccumulate({x.name or 'expression'}): not accumulated; the model description "
+            "gives no accumulation period (accumulated: 1h) and the recipe no period=",
+        )
+    out = x / seconds(str(period))
+    out.attrs = {k: v for k, v in x.attrs.items() if k != canonical.ACCUMULATED}
+    return out
+
+
+def _deaccumulate_units(x: Unit, period: str | None = None) -> Unit:
+    if period is not None:
+        seconds(period)  # refuse a bad period before reading data
+    return x / parse("s", layer="recipe")
+
+
+def scale(x: xr.DataArray, factor: float = 1.0, units: str = "1") -> xr.DataArray:
+    """``x`` times ``factor``; its units gain ``units``."""
+    return x * float(factor)
+
+
+def _scale_units(x: Unit, factor: float = 1.0, units: str = "1") -> Unit:
+    if isinstance(factor, bool) or not isinstance(factor, int | float):
+        raise MipwrightError("recipe", f"scale factor must be a number, got {factor!r}")
+    return x * parse(str(units), layer="recipe")
+
+
+def time_mean(x: xr.DataArray, periods: Periods) -> xr.DataArray:
+    """``x`` averaged over each of ``periods`` (evaluate passes them)."""
+    return mean(x, periods)
+
+
+def _time_mean_units(x: Unit) -> Unit:
+    return x
+
+
+def surface_layer(x: xr.DataArray) -> xr.DataArray:
+    """``x`` on its uppermost depth level, without the level dimension. Reads the level
+    coordinate only: the shallowest depth, whichever way the levels are stored."""
+    level = x.coords.get(canonical.LEVEL)
+    if level is None or canonical.LEVEL not in x.dims:
+        raise MipwrightError("recipe", f"surface_layer({x.name}): the input has no levels")
+    kind = level.attrs.get("level_kind")
+    if kind != "depth":
+        raise MipwrightError(
+            "recipe",
+            f"surface_layer({x.name}): needs depth levels; the input's level_kind is {kind!r}",
+        )
+    depth = level.values if level.attrs.get("positive") == "down" else -level.values
+    return x.isel({canonical.LEVEL: int(depth.argmin())}, drop=True)
+
+
+def _surface_layer_units(x: Unit) -> Unit:
+    return x
+
+
+def above_surface(x: xr.DataArray, surface_pressure: xr.DataArray) -> xr.DataArray:
+    """``x`` where its level is at or above the surface, missing below it and where the surface
+    pressure itself is missing. Compares cell by cell and step by step: both need the same
+    cells and times, and ``surface_pressure`` its units."""
+    what = f"above_surface({x.name or 'expression'})"
+    level = x.coords.get(canonical.LEVEL)
+    if level is None or canonical.LEVEL not in x.dims:
+        raise MipwrightError("recipe", f"{what}: the input has no levels")
+    kind = level.attrs.get("level_kind")
+    if kind != "pressure":
+        raise MipwrightError(
+            "recipe", f"{what}: needs pressure levels; the input's level_kind is {kind!r}"
+        )
+    want = [str(d) for d in x.dims if d != canonical.LEVEL]
+    have = [str(d) for d in surface_pressure.dims]
+    if sorted(have) != sorted(want):
+        raise MipwrightError(
+            "recipe",
+            f"{what}: the surface pressure needs dimensions {', '.join(want)}, "
+            f"has {', '.join(have) or 'none'}",
+        )
+    units = str(surface_pressure.attrs.get("units", ""))
+    to_surface_units = conversion(str(level.attrs["units"]), units, layer="recipe", what=what)
+    return x.where(to_surface_units.apply(level) <= surface_pressure)
+
+
+def _above_surface_units(x: Unit, surface_pressure: Unit) -> Unit:
+    if surface_pressure.dimensionality != parse("Pa", layer="recipe").dimensionality:
+        raise MipwrightError(
+            "recipe", f"the surface pressure is in {to_cf(surface_pressure)!r}, not a pressure"
+        )
+    return x
+
+
+DEACCUMULATE = Operation(
+    "deaccumulate", deaccumulate, _deaccumulate_units, "accumulated field to a rate per second"
+)
+SCALE = Operation("scale", scale, _scale_units, "multiply by a number with units")
+TIME_MEAN = Operation(
+    "time_mean",
+    time_mean,
+    _time_mean_units,
+    "mean over each period of the output's frequency",
+    resamples_time=True,
+)
+
+SURFACE_LAYER = Operation(
+    "surface_layer",
+    surface_layer,
+    _surface_layer_units,
+    "the uppermost ocean layer of depth-level data, as it is",
+)
+
+ABOVE_SURFACE = Operation(
+    "above_surface",
+    above_surface,
+    _above_surface_units,
+    "pressure-level data where there is air, missing below the ground",
+)
+
+BUILTIN = {
+    op.name: op
+    for op in (
+        DEACCUMULATE,
+        SCALE,
+        TIME_MEAN,
+        SURFACE_LAYER,
+        ABOVE_SURFACE,
+        WIND_SPEED,
+        RELATIVE_HUMIDITY,
+        SPECIFIC_HUMIDITY,
+    )
+}

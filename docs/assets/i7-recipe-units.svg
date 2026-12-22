@@ -1,0 +1,49 @@
+<svg class="mw" viewBox="0 0 960 390" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i7-title i7-desc">
+<title id="i7-title">A recipe as a tree, with units flowing up</title>
+<desc id="i7-desc">The recipe deaccumulate(tisr - tsr) for rsut, drawn as a tree. At the bottom, tisr and tsr, both in J m-2 and accumulated over 1 hour, as the model description says. tisr minus tsr gives J m-2. deaccumulate divides by 3600 seconds and gives J m-2 s-1. The CMIP7 table wants W m-2, which is the same, so it converts with scale 1. Only units are followed: no value is read. On the right, two recipes refused this way. tisr minus tsr without deaccumulate gives J m-2, which can't become W m-2: a time division is missing; the units stage stops it. tisr plus 2t adds K to J m-2; the recipe stage stops it.</desc>
+<defs><marker id="i7-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<!-- the table -->
+<rect class="spec" x="150" y="20" width="280" height="62" rx="10"/>
+<text class="h spec-t" x="166" y="45">CMIP7 table: rsut</text>
+<text class="s" x="166" y="68">W m-2</text>
+<rect class="ok" x="446" y="28" width="118" height="46" rx="8"/>
+<text class="h ok-t" x="460" y="49">converts</text>
+<text class="s" x="460" y="66">scale 1</text>
+<!-- deaccumulate -->
+<path class="line" d="M290,118 V86" marker-end="url(#i7-arrow)"/>
+<text class="code recipe-t" x="302" y="107">J m-2 s-1</text>
+<rect class="recipe" x="150" y="118" width="280" height="58" rx="10"/>
+<text class="code" x="166" y="142">deaccumulate( … )</text>
+<text class="s" x="166" y="164">÷ 3600 s, from accumulated: 1h</text>
+<!-- minus -->
+<path class="line" d="M290,212 V180" marker-end="url(#i7-arrow)"/>
+<text class="code recipe-t" x="302" y="201">J m-2</text>
+<rect class="recipe" x="150" y="212" width="280" height="54" rx="10"/>
+<text class="code" x="166" y="236">tisr - tsr</text>
+<text class="s" x="166" y="256">same units, same accumulation period</text>
+<!-- leaves -->
+<path class="line" d="M150,300 V284 H250 V270" marker-end="url(#i7-arrow)"/>
+<path class="line" d="M430,300 V284 H330 V270" marker-end="url(#i7-arrow)"/>
+<rect class="model" x="50" y="300" width="200" height="54" rx="10"/>
+<text class="code" x="66" y="323">tisr</text>
+<text class="s" x="66" y="343">J m-2, accumulated: 1h</text>
+<rect class="model" x="330" y="300" width="200" height="54" rx="10"/>
+<text class="code" x="346" y="323">tsr</text>
+<text class="s" x="346" y="343">J m-2, accumulated: 1h</text>
+<text class="s" x="50" y="380">Units only, worked out from the bottom up: no value has been read yet.</text>
+<!-- refused -->
+<line class="dash" x1="590" y1="20" x2="590" y2="370"/>
+<text class="h stop-t" x="616" y="40">Refused the same way</text>
+<rect class="stop" x="616" y="56" width="324" height="140" rx="10"/>
+<text class="code" x="632" y="82">tisr - tsr</text>
+<text class="s" x="632" y="104">rsut without deaccumulate</text>
+<text class="s" x="632" y="130">gives J m-2; the table wants W m-2</text>
+<text class="code stop-t" x="632" y="156">can't convert 'J m-2' to 'W m-2'</text>
+<text class="s" x="632" y="180">a time division is missing · units stage</text>
+<rect class="stop" x="616" y="214" width="324" height="140" rx="10"/>
+<text class="code" x="632" y="240">tisr + `2t`</text>
+<text class="s" x="632" y="262">a typo, or the wrong variable</text>
+<text class="s" x="632" y="288">energy per area plus temperature</text>
+<text class="code stop-t" x="632" y="314">can't add 'K' to 'J m-2'</text>
+<text class="s" x="632" y="338">recipe stage</text>
+</svg>

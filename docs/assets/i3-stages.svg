@@ -1,0 +1,60 @@
+<svg class="mw" viewBox="0 0 960 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i3-title i3-desc">
+<title id="i3-title">The stages every output goes through</title>
+<desc id="i3-desc">Eleven stages in a fixed order. Before any data is read: recipe, spec, identity, files. Reading: read, years. Before computing: time, units. Computing: finish. Run only: write, record. mipwright diagnose runs stages one to nine on the real input, goes on past a failure and writes nothing. mipwright run runs the same stages, then writes and records; an output stops at its first failing stage and the other outputs go on.</desc>
+<!-- group headers -->
+<text class="h spec-t" x="20" y="28">before any data is read</text>
+<path class="line" d="M20,38 H332"/>
+<text class="h model-t" x="340" y="28">reading</text>
+<path class="line" d="M340,38 H492"/>
+<text class="h core-t" x="500" y="28">before computing</text>
+<path class="line" d="M500,38 H652"/>
+<text class="h recipe-t" x="660" y="28">computing</text>
+<path class="line" d="M660,38 H780"/>
+<text class="h ok-t" x="788" y="28">run only</text>
+<path class="line" d="M788,38 H940"/>
+<!-- chips -->
+<g>
+<rect class="spec" x="20" y="50" width="72" height="50" rx="8"/><text class="s" x="30" y="68">1</text><text class="h" x="30" y="88">recipe</text>
+<rect class="spec" x="100" y="50" width="72" height="50" rx="8"/><text class="s" x="110" y="68">2</text><text class="h" x="110" y="88">spec</text>
+<rect class="spec" x="180" y="50" width="72" height="50" rx="8"/><text class="s" x="190" y="68">3</text><text class="h" x="190" y="88">identity</text>
+<rect class="spec" x="260" y="50" width="72" height="50" rx="8"/><text class="s" x="270" y="68">4</text><text class="h" x="270" y="88">files</text>
+<rect class="model" x="340" y="50" width="72" height="50" rx="8"/><text class="s" x="350" y="68">5</text><text class="h" x="350" y="88">read</text>
+<rect class="model" x="420" y="50" width="72" height="50" rx="8"/><text class="s" x="430" y="68">6</text><text class="h" x="430" y="88">years</text>
+<rect class="core" x="500" y="50" width="72" height="50" rx="8"/><text class="s" x="510" y="68">7</text><text class="h" x="510" y="88">time</text>
+<rect class="core" x="580" y="50" width="72" height="50" rx="8"/><text class="s" x="590" y="68">8</text><text class="h" x="590" y="88">units</text>
+<rect class="recipe" x="660" y="50" width="120" height="50" rx="8"/><text class="s" x="670" y="68">9</text><text class="h" x="670" y="88">finish</text>
+<rect class="ok" x="788" y="50" width="72" height="50" rx="8"/><text class="s" x="798" y="68">10</text><text class="h" x="798" y="88">write</text>
+<rect class="ok" x="868" y="50" width="72" height="50" rx="8"/><text class="s" x="878" y="68">11</text><text class="h" x="878" y="88">record</text>
+</g>
+<!-- what happens -->
+<text class="s" x="20" y="128">The recipe parses against the model's</text>
+<text class="s" x="20" y="146">variables; what CMIP asks for is</text>
+<text class="s" x="20" y="164">compiled; the identity and file name</text>
+<text class="s" x="20" y="182">are checked against the vocabularies;</text>
+<text class="s" x="20" y="200">every file the output needs is found.</text>
+<text class="s" x="340" y="128">The reader brings the</text>
+<text class="s" x="340" y="146">files to canonical</text>
+<text class="s" x="340" y="164">form; the data must</text>
+<text class="s" x="340" y="182">cover the run's years,</text>
+<text class="s" x="340" y="200">and is cut to them.</text>
+<text class="s" x="500" y="128">Each input was</text>
+<text class="s" x="500" y="146">sampled the way the</text>
+<text class="s" x="500" y="164">output asks (mean,</text>
+<text class="s" x="500" y="182">point…); its units</text>
+<text class="s" x="500" y="200">convert to CMIP's.</text>
+<text class="s" x="660" y="128">The recipe is</text>
+<text class="s" x="660" y="146">evaluated, each axis</text>
+<text class="s" x="660" y="164">finished by its kind,</text>
+<text class="s" x="660" y="182">every check run.</text>
+<text class="s" x="788" y="128">Written to its CMIP7</text>
+<text class="s" x="788" y="146">path and checked</text>
+<text class="s" x="788" y="164">again; a JSON record</text>
+<text class="s" x="788" y="182">goes beside it.</text>
+<!-- brackets -->
+<path class="dash" d="M20,236 V246 H780 V236"/>
+<rect class="run" x="20" y="256" width="760" height="34" rx="8"/>
+<text x="34" y="278"><tspan class="code">mipwright diagnose</tspan>   stages 1 to 9 on the real input; goes on past a failure; writes nothing</text>
+<path class="dash" d="M20,302 V312 H940 V302"/>
+<rect class="ok" x="20" y="320" width="920" height="34" rx="8"/>
+<text x="34" y="342"><tspan class="code">mipwright run</tspan>   the same stages, then write and record; an output stops at its first failure, the others go on</text>
+</svg>

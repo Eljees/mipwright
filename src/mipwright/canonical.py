@@ -1,0 +1,265 @@
+"""The canonical form: one in-memory layout for any model's output.
+
+Readers bring model output to this form; recipes and finishing only ever see it. Model-specific
+names and quirks stop at the reader. The form, by role:
+
+- **time**: dimension and coordinate ``time``; optional ``time_bounds`` (``time``, ``bound``).
+- **horizontal**, one of two layouts:
+  regular: dimensions ``lat`` and ``lon`` with 1-D coordinates of the same name;
+  unstructured: dimension ``cell`` with coordinates ``lat(cell)`` and ``lon(cell)``, optional
+  ``lat_vertices`` and ``lon_vertices`` (``cell``, ``vertex``).
+- **vertical** (optional): dimension and coordinate ``level`` with ``units``, ``positive``
+  (``up`` or ``down``) and ``level_kind`` (one of ``LEVEL_KINDS``); optional ``level_bounds``.
+- **data variables**: every one has a non-empty ``units`` attribute. One that is only valid
+  where a mask is true names it in ``mask``; the mask is a boolean variable ``mask_<name>``.
+  One that is summed over each model step since the last output says over how long in
+  ``accumulated`` (a duration: ``1h``, ``3600s``, ``1d``). One whose file says how it was
+  sampled in time says it in ``time_method`` (``mipwright.timemethod``); a point (instantaneous)
+  variable has no ``time_bounds``. One whose missing values the model description filled in
+  says with what and why in ``missing_means`` and ``missing_note``.
+
+``problems(ds)`` lists everything that doesn't fit, all at once. It reads attributes, dimensions,
+dtypes and coordinates only, never a data variable's values, so it is cheap on lazy data.
+
+>>> import numpy as np, xarray as xr
+>>> ds = xr.Dataset(
+...     {"2t": (("time", "lat", "lon"), np.zeros((1, 2, 3)), {"units": "K"})},
+...     coords={"time": [0], "lat": [-45.0, 45.0], "lon": [0.0, 120.0, 240.0]},
+... )
+>>> problems(ds)
+[]
+>>> problems(ds.rename(lat="latitude"))
+["dimension 'latitude' is not canonical (known: bound, cell, lat, level, lon, time, vertex)", ...]
+"""
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from mipwright.errors import MipwrightError
+
+TIME = "time"
+LAT = "lat"
+LON = "lon"
+CELL = "cell"
+VERTEX = "vertex"
+LEVEL = "level"
+BOUND = "bound"
+DIMS = frozenset({TIME, LAT, LON, CELL, VERTEX, LEVEL, BOUND})
+LAYOUT_DIMS = {"regular": (LAT, LON), "unstructured": (CELL,)}
+"""The horizontal dimensions of each layout."""
+
+TIME_BOUNDS = "time_bounds"
+LEVEL_BOUNDS = "level_bounds"
+VERTICES = ("lat_vertices", "lon_vertices")
+LEVEL_KINDS = ("pressure", "depth", "height", "model")
+MASK_PREFIX = "mask_"
+ACCUMULATED = "accumulated"
+
+SUPPORT = (TIME_BOUNDS, LEVEL_BOUNDS, *VERTICES)
+"""Variables that describe a coordinate (bounds, cell corners), not model data. Recipes and
+finishing carry them along for the kinds (ADR 0009)."""
+
+Clock = tuple[int, int, int, int, int, int]
+"""Year, month, day, hour, minute, second."""
+
+
+def timestamp(t: Any) -> Any:
+    """A time value with ``year``: cftime as it is, numpy datetimes as pandas timestamps."""
+    return t if hasattr(t, "year") else pd.Timestamp(t)
+
+
+def clock(t: Any) -> Clock:
+    """A time value, cftime or numpy, to the second.
+
+    >>> clock(np.datetime64("1850-01-16T12:00"))
+    (1850, 1, 16, 12, 0, 0)
+    """
+    t = timestamp(t)
+    return (int(t.year), int(t.month), int(t.day), int(t.hour), int(t.minute), int(t.second))
+
+
+def days_from(day: Clock, t: Any) -> float:
+    """Days from ``day`` to ``t``, in ``t``'s calendar.
+
+    >>> days_from((1850, 1, 1, 0, 0, 0), np.datetime64("1850-01-02T12:00"))
+    1.5
+    """
+    t = timestamp(t)
+    year, month, dom, hour, minute, second = day
+    start = t.replace(
+        year=year, month=month, day=dom, hour=hour, minute=minute, second=second, microsecond=0
+    )
+    return (t - start).total_seconds() / 86400.0
+
+
+HELPER_DIMS = frozenset({BOUND, VERTEX})
+"""Dimensions only support variables have."""
+
+CALENDAR_SYNONYMS = {"gregorian": "standard", "365_day": "noleap", "366_day": "all_leap"}
+"""CF's other names for a calendar."""
+GREGORIAN_START = (1582, 10, 15)
+"""``standard`` and ``proleptic_gregorian`` give the same dates from here on."""
+
+
+def layout(ds: xr.Dataset) -> str | None:
+    """``regular``, ``unstructured``, or None when the dataset has no horizontal dimension."""
+    if CELL in ds.dims:
+        return "unstructured"
+    if LAT in ds.dims or LON in ds.dims:
+        return "regular"
+    return None
+
+
+def calendar(ds: xr.Dataset) -> str | None:
+    """The calendar the reader kept from the files (``time``'s encoding, else its attributes);
+    None without one."""
+    if TIME not in ds.variables:
+        return None
+    return ds[TIME].encoding.get("calendar") or ds[TIME].attrs.get("calendar")
+
+
+def since_gregorian_start(times: np.ndarray) -> bool:
+    """Whether every date is on or after 1582-10-15, where ``standard`` and
+    ``proleptic_gregorian`` are the same.
+
+    >>> since_gregorian_start(np.array(["1582-10-14", "1850-01-01"], dtype="datetime64[s]"))
+    False
+    """
+    if np.issubdtype(times.dtype, np.datetime64):
+        earliest = times.min().astype("datetime64[D]").item()
+        first = (earliest.year, earliest.month, earliest.day)
+    else:
+        first = min((t.year, t.month, t.day) for t in times.ravel())
+    return first >= GREGORIAN_START
+
+
+def calendar_problem(ds: xr.Dataset, declared: str) -> str | None:
+    """What is wrong when the files' calendar isn't the one the model description declares;
+    None when they agree, or when the data has no time or no calendar. CF's synonyms agree, and
+    so do ``standard`` and ``proleptic_gregorian`` for dates from 1582-10-15 on.
+
+    >>> ds = xr.Dataset(coords={"time": np.array(["1850-01-16"], dtype="datetime64[s]")})
+    >>> ds["time"].encoding["calendar"] = "gregorian"
+    >>> calendar_problem(ds, "standard"), calendar_problem(ds, "proleptic_gregorian")
+    (None, None)
+    >>> calendar_problem(ds, "noleap")
+    "the model description says calendar 'noleap', the files 'gregorian'"
+    """
+    said = calendar(ds)
+    if said is None:
+        return None
+    names = {CALENDAR_SYNONYMS.get(n, n) for n in (str(said).lower(), str(declared).lower())}
+    if len(names) == 1:
+        return None
+    if names == {"standard", "proleptic_gregorian"}:
+        dates = [np.asarray(ds[n].values).ravel() for n in (TIME, TIME_BOUNDS) if n in ds.variables]
+        if all(since_gregorian_start(d) for d in dates if d.size):
+            return None
+    return f"the model description says calendar {declared!r}, the files {said!r}"
+
+
+def data_variables(ds: xr.Dataset) -> list[str]:
+    """The variables that hold model data: not coordinates, bounds or masks. Sorted."""
+    return sorted(
+        str(n) for n in ds.data_vars if n not in SUPPORT and not str(n).startswith(MASK_PREFIX)
+    )
+
+
+def problems(ds: xr.Dataset) -> list[str]:
+    """Everything about ``ds`` that isn't canonical, in a stable order. Empty when it is."""
+    found: list[str] = []
+    for dim in sorted(str(d) for d in ds.dims):
+        if dim not in DIMS:
+            found.append(f"dimension {dim!r} is not canonical (known: {', '.join(sorted(DIMS))})")
+    found += _time(ds) + _horizontal(ds) + _vertical(ds) + _variables(ds)
+    return found
+
+
+def require(ds: xr.Dataset, source: str) -> xr.Dataset:
+    """``ds`` if canonical; otherwise an error naming ``source`` (a reader) and every problem."""
+    found = problems(ds)
+    if found:
+        raise MipwrightError(
+            "canonical", f"{source} returned a dataset that isn't canonical", tuple(found)
+        )
+    return ds
+
+
+def _time(ds: xr.Dataset) -> list[str]:
+    if TIME not in ds.dims:
+        return [f"{TIME_BOUNDS} without a {TIME} dimension"] if TIME_BOUNDS in ds else []
+    found = [] if TIME in ds.coords else [f"dimension {TIME!r} has no coordinate"]
+    if TIME_BOUNDS in ds and ds[TIME_BOUNDS].dims != (TIME, BOUND):
+        found.append(f"{TIME_BOUNDS} has dimensions {ds[TIME_BOUNDS].dims}, expected (time, bound)")
+    return found
+
+
+def _horizontal(ds: xr.Dataset) -> list[str]:
+    kind = layout(ds)
+    if kind == "unstructured":
+        found = [f"both {CELL!r} and {d!r}: pick one layout" for d in (LAT, LON) if d in ds.dims]
+        for name in (LAT, LON):
+            if name not in ds.coords or ds[name].dims != (CELL,):
+                found.append(f"unstructured layout needs coordinate {name}({CELL})")
+        for name in VERTICES:
+            if name in ds and ds[name].dims != (CELL, VERTEX):
+                found.append(f"{name} has dimensions {ds[name].dims}, expected (cell, vertex)")
+        return found
+    if kind == "regular":
+        found = []
+        for name in (LAT, LON):
+            if name not in ds.dims:
+                found.append(f"regular layout needs dimension {name!r}")
+            elif name not in ds.coords or ds[name].dims != (name,):
+                found.append(f"dimension {name!r} needs a 1-D coordinate {name}({name})")
+        return found
+    return []
+
+
+def _vertical(ds: xr.Dataset) -> list[str]:
+    if LEVEL not in ds.dims:
+        return [f"{LEVEL_BOUNDS} without a {LEVEL} dimension"] if LEVEL_BOUNDS in ds else []
+    if LEVEL not in ds.coords:
+        return [f"dimension {LEVEL!r} has no coordinate"]
+    attrs = ds[LEVEL].attrs
+    found = []
+    if not attrs.get("units"):
+        found.append(f"{LEVEL} has no units")
+    if attrs.get("positive") not in ("up", "down"):
+        found.append(f"{LEVEL} needs positive 'up' or 'down', has {attrs.get('positive')!r}")
+    if attrs.get("level_kind") not in LEVEL_KINDS:
+        found.append(
+            f"{LEVEL} needs level_kind, one of {', '.join(LEVEL_KINDS)}; "
+            f"has {attrs.get('level_kind')!r}"
+        )
+    if LEVEL_BOUNDS in ds and ds[LEVEL_BOUNDS].dims != (LEVEL, BOUND):
+        found.append(
+            f"{LEVEL_BOUNDS} has dimensions {ds[LEVEL_BOUNDS].dims}, expected (level, bound)"
+        )
+    return found
+
+
+def _variables(ds: xr.Dataset) -> list[str]:
+    names = data_variables(ds)
+    found = [] if names else ["no data variable"]
+    for name in names:
+        da = ds[name]
+        if not da.attrs.get("units"):
+            found.append(f"{name}: no units")
+        extra = sorted(str(d) for d in da.dims if d not in DIMS)
+        if extra:
+            found.append(f"{name}: dimensions {', '.join(extra)} are not canonical")
+        mask = da.attrs.get("mask")
+        if mask is None:
+            continue
+        mask_name = MASK_PREFIX + str(mask)
+        if mask_name not in ds:
+            found.append(f"{name}: mask {mask!r} names no variable {mask_name!r}")
+        elif ds[mask_name].dtype != bool:
+            found.append(f"{mask_name} is {ds[mask_name].dtype}, expected bool")
+        elif not set(ds[mask_name].dims) <= set(da.dims):
+            found.append(f"{mask_name} has dimensions {name} doesn't have")
+    return found

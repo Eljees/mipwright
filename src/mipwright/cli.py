@@ -1,0 +1,103 @@
+"""The ``mipwright`` command."""
+
+import argparse
+import json
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from mipwright import __version__
+from mipwright.diagnose import diagnose
+from mipwright.errors import MipwrightError
+from mipwright.plugins import GROUPS, load
+from mipwright.run import RunFile, report, run, untested
+from mipwright.versions import install, listing, update
+
+
+def _selected(path: Path, only: list[str] | None) -> RunFile:
+    """The run file, its select replaced by ``--only`` when given."""
+    runfile = RunFile.load(path)
+    if only:
+        unknown = sorted(set(only) - set(runfile.recipes))
+        if unknown:
+            raise MipwrightError("edge", f"--only: no recipe for {', '.join(unknown)}")
+        runfile = replace(runfile, select=tuple(dict.fromkeys(only)))
+    return runfile
+
+
+def main(argv: list[str] | None = None) -> int:
+    """The ``mipwright`` command; returns its exit status (0: nothing failed)."""
+    parser = argparse.ArgumentParser(prog="mipwright", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"mipwright {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("plugins", help="list installed plugins by group")
+    run_cmd = sub.add_parser("run", help="write the outputs a run file selects")
+    diagnose_cmd = sub.add_parser(
+        "diagnose", help="every stage of every selected output against the input; writes nothing"
+    )
+    diagnose_cmd.add_argument("--json", action="store_true", help="the report as JSON")
+    for cmd in (run_cmd, diagnose_cmd):
+        cmd.add_argument("runfile", type=Path, help="the run file (YAML)")
+        cmd.add_argument(
+            "--only",
+            action="append",
+            metavar="BRANDED",
+            help="only this output (repeatable); default: the run file's select",
+        )
+    versions_cmd = sub.add_parser(
+        "versions",
+        help="list the CMIP7 tables and vocabularies there are, install one, or update a run file",
+    )
+    actions = versions_cmd.add_subparsers(dest="action")
+    install_cmd = actions.add_parser(
+        "install", help="install a vocabulary (2.5.12) or tables (DR-1.2.2.5-v1.0.2)"
+    )
+    install_cmd.add_argument(
+        "version",
+        nargs="?",
+        help="default: the vocabulary this mipwright was tested with, and the descriptions for "
+        "the tables in the package",
+    )
+    update_cmd = actions.add_parser(
+        "update", help="install the newest of both and write their numbers into a run file"
+    )
+    update_cmd.add_argument("runfile", type=Path, help="the run file (YAML)")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "plugins":
+            for group in GROUPS:
+                names = sorted(load(group))
+                print(f"{group}: {', '.join(names) or '-'}")
+        elif args.command == "diagnose":
+            progress = (
+                (lambda _: None) if args.json else (lambda b: print(f"... {b}", file=sys.stderr))
+            )
+            diagnosis = diagnose(_selected(args.runfile, args.only), progress=progress)
+            print(json.dumps(diagnosis.as_dict(), indent=2) if args.json else diagnosis)
+            return 0 if diagnosis.ok else 1
+        elif args.command == "run":
+            runfile = _selected(args.runfile, args.only)
+            if note := untested():
+                print(f"note: {note}", file=sys.stderr)
+            outcomes = run(runfile, progress=lambda b: print(f"... {b}", file=sys.stderr))
+            print(report(outcomes))
+            return 0 if all(o.error is None for o in outcomes) else 1
+        elif args.command == "versions":
+
+            def say(line: str) -> None:
+                print(f"... {line}", file=sys.stderr)
+
+            if args.action == "install":
+                print(install(args.version, progress=say))
+            elif args.action == "update":
+                print(update(args.runfile, progress=say))
+            else:
+                print(listing())
+    except MipwrightError as err:
+        print(err, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

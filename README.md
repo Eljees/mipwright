@@ -1,0 +1,61 @@
+# mipwright
+
+CMORization where a model plugs in as data and every output is checked against what CMIP asks for.
+
+Status: a working prototype, not released. `mipwright run` writes CMIP7 files that the official
+CMIP7 checker passes without findings, for its example model AWI-ESM3 (OpenIFS through XIOS,
+FESOM2/REcoM). See [docs/design.md](docs/design.md) for how it fits together and
+[docs/adr/](docs/adr/) for why.
+
+## The idea
+
+Four things are kept apart, each owned by someone different:
+
+- **What the model writes** (model plugin, mostly YAML): its grids, the streams of files it
+  writes, its variables with their units and masks. A reader brings its files to one canonical form.
+- **The science** (recipe): one expression per output, over the model's variables,
+  e.g. `phyn + phyd + phyc_cocco`. A direct variable is just its name.
+- **What CMIP asks for** (spec): compiled from the data request, the CMOR tables and the grid.
+- **How each kind of axis is finished and checked** (axis kinds): time, a regular lat/lon plane,
+  a cell index with vertices, pressure levels, ocean depth.
+
+Renaming, bounds, attributes and encodings follow from the spec, so nobody writes them by hand.
+
+## Using it
+
+To try it without a model, follow the [quick start](docs/quickstart.md): it makes up a year of model
+output and turns it into two CMIP7 files.
+
+A run file (YAML) says what changes with every run: the model, the recipes, who made the data,
+where the files are and where the output goes. The example has one:
+[examples/awiesm3/run.yaml](examples/awiesm3/run.yaml).
+
+```sh
+mipwright versions install           # once: vocabulary and descriptions, needs network
+mipwright diagnose run.yaml          # every stage of every output against the input; writes nothing
+mipwright diagnose run.yaml --json   # the same report as data
+mipwright run run.yaml               # write the outputs and a run record for each
+mipwright run run.yaml --only atmos.tas.tavg-h2m-hxy-u.mon.glb
+```
+
+`diagnose` runs the stages `run` runs (recipe, spec, identity, files, read, years, time,
+units, finish), goes on past a failing stage wherever it can, and reports every problem in one pass.
+Start a new model or recipe with it. The run file's `input.years` must be covered by the data
+from start to end; `input.months: [first, last]` narrows that for a short test run. Data beyond
+that span (a file holding several years) is cut: only the run's time steps are written.
+
+A model is a Python package that registers a model description (YAML), a reader and, if needed,
+a grid provider through entry points; the example shows how, and
+[docs/plugin/](docs/plugin/index.md) walks through writing one. The conformance
+kit (`mipwright.conformance`) checks a plugin on its own files. `mipwright plugins` lists what is
+installed.
+
+## Development
+
+```sh
+uv sync
+uv run mipwright versions install  # once: the CMIP7 vocabulary and descriptions
+uv run pytest
+uv run pre-commit install    # once per clone: ruff and ty before every commit
+uv run mipwright plugins
+```

@@ -1,0 +1,53 @@
+<svg class="mw" viewBox="0 0 960 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i9-title i9-desc">
+<title id="i9-title">Which stream an input is read from</title>
+<desc id="i9-desc">For each input of a recipe, for an output at frequency f, three questions in order. Is it named with @stream, like NPPn@fesom_day? Then that stream. Is the variable in one stream only, like a_ice in fesom_ice_day? Then that stream. Is exactly one of its streams at the output's frequency? NPPn for a monthly output is read from fesom_mon, for a daily output from fesom_day. Otherwise the recipe stage refuses and asks the recipe to name a stream, as for NPPn and a yearly output.</desc>
+<defs><marker id="i9-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<text class="s" x="400" y="22">read from</text>
+<text class="s" x="650" y="22">for example</text>
+<!-- start -->
+<rect class="recipe" x="40" y="10" width="300" height="46" rx="23"/>
+<text class="h" x="64" y="38">an input, for an output at frequency f</text>
+<path class="line" d="M190,58 V84" marker-end="url(#i9-arrow)"/>
+<!-- q1 -->
+<rect class="run" x="40" y="88" width="300" height="52" rx="8"/>
+<text class="h" x="56" y="119">named with <tspan class="code">@stream</tspan>?</text>
+<path class="line" d="M342,114 H396" marker-end="url(#i9-arrow)"/>
+<text class="s" x="352" y="107">yes</text>
+<rect class="ok" x="400" y="92" width="230" height="44" rx="8"/>
+<text class="code" x="414" y="113">that stream</text>
+<text class="s" x="414" y="129">named in the recipe</text>
+<text class="code" x="650" y="111">`NPPn@fesom_day`</text>
+<text class="s" x="650" y="129">→ fesom_day, at any output frequency</text>
+<path class="line" d="M190,142 V172" marker-end="url(#i9-arrow)"/>
+<text class="s" x="200" y="162">no</text>
+<!-- q2 -->
+<rect class="run" x="40" y="176" width="300" height="52" rx="8"/>
+<text class="h" x="56" y="207">in one stream only?</text>
+<path class="line" d="M342,202 H396" marker-end="url(#i9-arrow)"/>
+<text class="s" x="352" y="195">yes</text>
+<rect class="ok" x="400" y="180" width="230" height="44" rx="8"/>
+<text class="code" x="414" y="201">that stream</text>
+<text class="s" x="414" y="217">its only stream</text>
+<text class="code" x="650" y="199">a_ice</text>
+<text class="s" x="650" y="217">→ fesom_ice_day (daily, even for mon)</text>
+<path class="line" d="M190,230 V260" marker-end="url(#i9-arrow)"/>
+<text class="s" x="200" y="250">no</text>
+<!-- q3 -->
+<rect class="run" x="40" y="264" width="300" height="52" rx="8"/>
+<text class="h" x="56" y="295">one of them at frequency f?</text>
+<path class="line" d="M342,290 H396" marker-end="url(#i9-arrow)"/>
+<text class="s" x="352" y="283">yes</text>
+<rect class="ok" x="400" y="268" width="230" height="44" rx="8"/>
+<text class="code" x="414" y="289">that stream</text>
+<text class="s" x="414" y="305">the output's frequency</text>
+<text class="code" x="650" y="287">NPPn</text>
+<text class="s" x="650" y="305">→ fesom_mon for mon, fesom_day for day</text>
+<path class="line" d="M190,318 V348" marker-end="url(#i9-arrow)"/>
+<text class="s" x="200" y="338">no</text>
+<!-- refused -->
+<rect class="stop" x="40" y="352" width="590" height="52" rx="8"/>
+<text class="h stop-t" x="56" y="375">[recipe] refused</text>
+<text class="s" x="56" y="394">none, or several, at f: the recipe names one</text>
+<text class="code" x="650" y="375">NPPn, for a yr output</text>
+<text class="s" x="650" y="394">→ name one, e.g. `NPPn@fesom_mon`</text>
+</svg>

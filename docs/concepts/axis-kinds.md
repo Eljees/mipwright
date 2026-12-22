@@ -1,0 +1,68 @@
+---
+hide:
+  - toc
+---
+
+# Axis kinds and finishing
+
+After the recipe, the science is done, but the result is far from a CMIP7 file. It needs CMIP's
+names, coordinates as doubles, bounds that touch, longitudes from 0 to 360, a calendar, and
+attributes that match the tables to the letter. This is where most of the work in CMORization
+goes, and none of it depends on the variable. A time axis is a time axis.
+
+mipwright calls this **finishing**. It is a fixed sequence that nobody has to write or put
+in order.
+
+## One kind per axis
+
+The spec lists the axes of the output. Each one is handed to an **axis kind**, a module that
+knows one sort of axis, and how to write and check it:
+
+<figure class="mw-figure">
+--8<-- "i8-axis-kinds.svg"
+<figcaption>The six kinds that come with mipwright, for the axes AWI-ESM3's outputs have. An axis
+must be claimed by exactly one kind. If none takes it, the output is refused.</figcaption>
+</figure>
+
+Most kinds look at the table's entry for an axis and claim it. The horizontal plane is
+different. The tables say longitude and latitude, whatever the grid, so the grid's layout in the
+model description decides. In the same way, the ocean tables ask for a generic `olevel`, and the
+grid says what that is for this model (`levels: {olevel: depth_coord}`).
+
+## Two outputs, side by side
+
+| | `tas`, monthly | `phyc`, monthly |
+|---|---|---|
+| grid | regular | FESOM's mesh |
+| kinds | `regular_xy`, `time`, `scalar` | `unstructured_xy`, `depth`, `time` |
+| the variable | `tas(time, lat, lon)` | `phyc(time, lev, i)` |
+| its other coordinates | `height` | `latitude`, `longitude` |
+| bounds | `lat_bnds`, `lon_bnds`, `time_bnds` | `vertices_latitude`, `vertices_longitude`, `lev_bnds`, `time_bnds` |
+
+Both went through the same code. Only the list of kinds is different, and nobody wrote that list:
+it follows from the output's name and the grid.
+
+## What a kind won't make up
+
+On a regular grid, bounds halfway between the points are a safe choice, so `regular_xy` writes
+them. The rows next to the poles reach the poles. A region across 0° E is refused: with longitudes from
+0 to 360 it falls into two pieces, and bounds would fill the gap between them. The corners of a mesh cell, the edges of an ocean layer and the interval of a mean can't be
+told from their centres. Those must come from the reader, and a kind that misses them stops the
+output. The same goes for pressure levels: they are picked from the data, never interpolated.
+
+## Every kind brings its checks
+
+Whoever writes an axis also knows what can be wrong with it, so each kind has its own checks:
+times increase, each lies in the middle of its bounds, the levels are the requested ones. They
+run on the finished data and again on the written file, and the run record keeps each result.
+
+## What it means for you
+
+You don't choose kinds, and there is nothing to set. You meet them in two places: in a check's
+name when finishing fails (`time.bounds`, `regular_xy.values`), and in `no kind takes it`, when
+CMIP asks for an axis mipwright can't write yet. A new kind is one new module, in mipwright or in a
+plugin, and no existing one has to change.
+
+More: [ADR 0003](../adr/0003-finishing-from-the-spec.md),
+[ADR 0007](../adr/0007-kinds-claim-table-axes.md),
+[ADR 0010](../adr/0010-generic-levels-from-the-grid.md).

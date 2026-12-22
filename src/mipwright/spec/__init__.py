@@ -1,0 +1,114 @@
+"""What CMIP asks for one output variable: a frozen ``VariableSpec`` made of axes.
+
+A spec is compiled from the data request, the CMOR tables and the grid the output is on
+(Phase 1). Each axis has a *kind* (``time``, ``regular_xy``, ``unstructured_xy``,
+``pressure``, ``depth``, ``scalar``...). The kind decides how the axis is finished and checked,
+so supporting a new kind of axis is a new kind module, not a change to existing code.
+
+The horizontal plane is one axis: the tables list ``longitude`` and ``latitude``, and the grid
+decides whether they become two dimensions (``regular_xy``) or one cell index
+(``unstructured_xy``).
+
+>>> tas = VariableSpec(
+...     name="atmos.tas.tavg-h2m-hxy-u.mon.glb",
+...     out_name="tas",
+...     units="K",
+...     standard_name="air_temperature",
+...     cell_methods="area: time: mean",
+...     frequency="mon",
+...     axes=(
+...         AxisSpec(kind="regular_xy", out_name="lat lon"),
+...         AxisSpec(kind="scalar", out_name="height", units="m", value=2.0),
+...         AxisSpec(kind="time", out_name="time", bounds=True),
+...     ),
+... )
+>>> [a.kind for a in tas.dimension_axes]
+['regular_xy', 'time']
+>>> tas.axis("scalar").value
+2.0
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+
+@dataclass(frozen=True)
+class AxisSpec:
+    """One axis of the output. ``kind`` names the kind module that finishes and checks it.
+
+    ``values``: the exact values the output must have (plev19), if the table requests them;
+    text for a character axis (``basin``).
+    ``value``: the value of a scalar axis (2 m for ``height2m``, or text for a character axis:
+    ``"ocean_surface_layer"`` for ``osurf``); a scalar has no dimension. ``bounds_values``: the
+    bounds of a scalar that stands for a layer (0 and 300 m for ``olayer300m``), as the table
+    writes them (ADR 0028).
+    ``table_axis``: the coordinate table's name for it (``plev19``). ``parts``: for the
+    horizontal plane, the latitude and longitude axes it is made of.
+    """
+
+    kind: str
+    out_name: str
+    units: str | None = None
+    standard_name: str | None = None
+    values: tuple[float, ...] | tuple[str, ...] | None = None
+    value: float | str | None = None
+    bounds: bool = False
+    bounds_values: tuple[float, float] | None = None
+    attrs: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    table_axis: str | None = None
+    parts: tuple[AxisSpec, ...] = ()
+
+    @property
+    def is_scalar(self) -> bool:
+        """Whether the table gives this axis one value (``height2m``), so it adds no dimension."""
+        return self.value is not None
+
+
+@dataclass(frozen=True)
+class VariableSpec:
+    """Everything the output file must say about one variable.
+
+    ``name`` is the CMIP7 branded name; ``mask`` is where the values are valid (``sea`` for
+    "area: mean where sea"), or None. ``missing_value`` is the table's fill value. ``comment``
+    is the data request's description of the output. ``region`` is the branded name's last
+    part (``glb``, ``30S-90S``; ``mipwright.region``). ``realm`` is every realm the variable belongs
+    to, its table's first (``atmos land``), as the ``realm`` global attribute lists them.
+    """
+
+    name: str
+    out_name: str
+    units: str
+    standard_name: str | None
+    cell_methods: str
+    frequency: str
+    axes: tuple[AxisSpec, ...]
+    mask: str | None = None
+    cell_measures: str | None = None
+    long_name: str | None = None
+    comment: str | None = None
+    positive: str | None = None
+    missing_value: float | None = None
+    region: str = "glb"
+    realm: str | None = None
+
+    @property
+    def dimension_axes(self) -> tuple[AxisSpec, ...]:
+        """The axes that are dimensions of the variable (not scalars), in spec order."""
+        return tuple(a for a in self.axes if not a.is_scalar)
+
+    def axis(self, kind: str) -> AxisSpec:
+        """The axis of this kind; KeyError if there is none or more than one."""
+        found = [a for a in self.axes if a.kind == kind]
+        if len(found) != 1:
+            raise KeyError(f"{self.name}: {len(found)} axes of kind {kind!r}")
+        return found[0]
+
+
+@dataclass(frozen=True)
+class TargetSpec:
+    """A variable spec plus the identity of the run it is written for (activity, source,
+    experiment, variant, grid label...), as the global attributes and file names need it."""
+
+    variable: VariableSpec
+    identity: Mapping[str, str]

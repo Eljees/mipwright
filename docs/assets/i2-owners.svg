@@ -1,0 +1,67 @@
+<svg class="mw" viewBox="0 0 960 390" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i2-title i2-desc">
+<title id="i2-title">Who writes what</title>
+<desc id="i2-desc">Four owners. The model expert writes model.yaml: names, files, grids, unit fixes and how fields were sampled, never CMIP names, units or the order of steps. The scientist writes recipes.yaml: one expression per output, never units, bounds or file names. Whoever runs it writes run.yaml: identity, where the files are and which years, nothing about a single output. The mipwright core holds the spec, axis kinds and finishing, and never names a model.</desc>
+<!-- model expert -->
+<rect class="model" x="10" y="10" width="225" height="370" rx="12"/>
+<text class="h model-t" x="26" y="40">Model expert</text>
+<text class="code" x="26" y="62">model.yaml (+ reader)</text>
+<rect class="paper" x="22" y="78" width="201" height="84" rx="6"/>
+<text class="code" x="32" y="100">oifs_1m_accumulated:</text>
+<text class="code" x="32" y="120">  frequency: mon</text>
+<text class="code" x="32" y="140">  accumulated: 1h</text>
+<text class="s" x="26" y="190">KNOWS</text>
+<text x="26" y="212">model names, files, grids,</text>
+<text x="26" y="232">unit fixes, how each field</text>
+<text x="26" y="252">was sampled in time</text>
+<text class="s stop-t" x="26" y="300">NEVER WRITES</text>
+<text x="26" y="322">CMIP names or units,</text>
+<text x="26" y="342">attributes, file names,</text>
+<text x="26" y="362">the order of steps</text>
+<!-- scientist -->
+<rect class="recipe" x="245" y="10" width="225" height="370" rx="12"/>
+<text class="h recipe-t" x="261" y="40">Scientist</text>
+<text class="code" x="261" y="62">recipes.yaml</text>
+<rect class="paper" x="257" y="78" width="201" height="84" rx="6"/>
+<text class="code" x="267" y="100">atmos.rsut.tavg-u-</text>
+<text class="code" x="267" y="120">  hxy-u.mon.glb:</text>
+<text class="code" x="267" y="140">  deaccumulate(tisr - tsr)</text>
+<text class="s" x="261" y="190">KNOWS</text>
+<text x="261" y="212">which model quantities</text>
+<text x="261" y="232">make an output, and</text>
+<text x="261" y="252">how to combine them</text>
+<text class="s stop-t" x="261" y="300">NEVER WRITES</text>
+<text x="261" y="322">units, bounds, attributes,</text>
+<text x="261" y="342">file names: a recipe</text>
+<text x="261" y="362">doesn't see the spec</text>
+<!-- whoever runs it -->
+<rect class="run" x="480" y="10" width="225" height="370" rx="12"/>
+<text class="h run-t" x="496" y="40">Whoever runs it</text>
+<text class="code" x="496" y="62">run.yaml</text>
+<rect class="paper" x="492" y="78" width="201" height="84" rx="6"/>
+<text class="code" x="502" y="100">model: awiesm3-lr</text>
+<text class="code" x="502" y="120">experiment_id: esm-hist</text>
+<text class="code" x="502" y="140">years: [1850, 1851]</text>
+<text class="s" x="496" y="190">KNOWS</text>
+<text x="496" y="212">who made the data, where</text>
+<text x="496" y="232">the files are, which</text>
+<text x="496" y="252">years and outputs</text>
+<text class="s stop-t" x="496" y="300">NEVER WRITES</text>
+<text x="496" y="322">anything about a single</text>
+<text x="496" y="342">output</text>
+<!-- core -->
+<rect class="core" x="715" y="10" width="235" height="370" rx="12"/>
+<text class="h core-t" x="731" y="40">mipwright core</text>
+<text class="code" x="731" y="62">spec, axis kinds, finishing</text>
+<rect class="paper" x="727" y="78" width="211" height="84" rx="6"/>
+<text class="s" x="737" y="100">data request, CMOR tables,</text>
+<text class="s" x="737" y="120">CMIP7 vocabularies; kinds</text>
+<text class="s" x="737" y="140">time, xy, depth, pressure…</text>
+<text class="s" x="731" y="190">KNOWS</text>
+<text x="731" y="212">what CMIP asks for each</text>
+<text x="731" y="232">output, and how to finish</text>
+<text x="731" y="252">and check each kind of axis</text>
+<text class="s stop-t" x="731" y="300">NEVER WRITES</text>
+<text x="731" y="322">a model's name: a test</text>
+<text x="731" y="342">fails if core code</text>
+<text x="731" y="362">mentions one</text>
+</svg>

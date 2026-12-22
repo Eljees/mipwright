@@ -1,0 +1,65 @@
+# Command line
+
+```console
+$ mipwright --help
+usage: mipwright [-h] [--version] {plugins,run,diagnose,versions} ...
+```
+
+| Command | What it does | Writes | Network |
+|---|---|---|---|
+| `mipwright diagnose RUNFILE` | runs every stage of every selected output against the input | nothing | no |
+| `mipwright run RUNFILE` | writes the selected outputs, each with a run record | below `output.root` | no |
+| `mipwright plugins` | lists the installed plugins, by group | nothing | no |
+| `mipwright versions` | lists the CMIP7 tables and vocabularies you have | nothing | no |
+| `mipwright versions install [VERSION]` | installs a vocabulary or tables | mipwright's and esgvoc's data | yes |
+| `mipwright versions update RUNFILE` | installs the newest of both and writes their numbers into the run file | the same, and the run file | yes |
+
+## Options
+
+| Option | On | Meaning |
+|---|---|---|
+| `--only BRANDED` | `run`, `diagnose` | Only this output. Repeat it for several. It replaces the run file's `select`, and the output must have a recipe. |
+| `--json` | `diagnose` | The report as JSON, without progress lines. |
+| `--version` | `mipwright` | The version of mipwright. |
+| `--help` | every command | How to use it. |
+
+`VERSION` is a vocabulary (`2.5.12`) or a release of the tables (`DR-1.2.2.5-v1.0.2`). Without
+it, `install` takes the vocabulary your mipwright was tested with, and the descriptions for the
+tables in the package.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Everything asked for worked. For `diagnose`: every stage of every output is ok. |
+| `1` | At least one output failed, or mipwright refused the input: a mistake in the run file, for example. |
+| `2` | The command itself is wrong: an unknown option, or no run file given. |
+
+One failing output doesn't stop the others. `run` writes what it can, then reports every
+failure.
+
+The report goes to standard output. Progress (`... atmos.tas.tavg-h2m-hxy-u.mon.glb`) and errors
+that stop the whole command go to standard error, so `mipwright diagnose run.yaml > report.txt`
+keeps only the report.
+
+## The JSON report
+
+`mipwright diagnose --json` prints one object
+([an example](../using/diagnose.md#for-scripts-and-agents-json)):
+
+| Key | Value |
+|---|---|
+| `run_file`, `model` | the run file's path, the model's name |
+| `cmip` | `tables`, `vocabulary` and `universe`: the versions used; `tested`: whether they are the ones this mipwright was tested with |
+| `ok` | true when every output is |
+| `outputs` | a list: `branded`, `ok` and `stages` of each output |
+| `not_checked` | what diagnose can't check |
+
+Each stage has:
+
+| Key | Value |
+|---|---|
+| `name` | `recipe`, `spec`, `identity`, `files`, `read`, `years`, `time`, `units` or `finish`, in this order |
+| `status` | `ok`, `failed`, or `skipped` when it needs an earlier stage that failed |
+| `problems` | first the message with its [bracket](../using/diagnose.md#the-bracket-says-where-to-look), then the details |
+| `notes` | what is worth knowing though nothing is wrong: the stream chosen, units assumed |

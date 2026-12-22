@@ -1,0 +1,634 @@
+"""What a model writes: a catalogue of its variables and grids, plus the code that reads them.
+
+A model plugin is mostly data (``ModelDescription``, usually loaded from YAML) and, only where a
+model needs it, a ``Reader`` (its output files to canonical form) and a ``GridProvider`` (its mesh
+files to geometry). Facts about the model live here once, not in every recipe (ADR 0020): a
+stream (``Stream``) is a set of files the model writes, with its grid, frequency and how it was
+sampled; a variable (``Quantity``) is what is in them, with its units, mask and levels, and the
+streams it is in. For one output, the core joins the two into a ``ModelVariable``.
+
+>>> awi = ModelDescription.from_mapping({
+...     "name": "awiesm3-lr",
+...     "calendar": "proleptic_gregorian",
+...     "reader": "xios",
+...     "grids": {"oifs": {"provider": "in_file", "layout": "regular", "label": "g271"}},
+...     "streams": {
+...         "1m": {"grid": "oifs", "files": "atm_1m_{variable}_{year}.nc", "frequency": "mon"},
+...         "1m_acc": {
+...             "grid": "oifs", "files": "atm_1m_{variable}_{year}.nc", "frequency": "mon",
+...             "accumulated": "1h",
+...         },
+...     },
+...     "variables": {"2t": {"streams": ["1m"], "units": "K"}, "ssrd": {"streams": ["1m_acc"]}},
+... })
+>>> awi.resolve("ssrd", "mon").accumulated, awi.resolve("ssrd", "mon").files
+('1h', 'atm_1m_ssrd_{year}.nc')
+>>> ModelDescription.from_mapping({"name": "x", "variables": {"chl": {"files": "chl.nc"}}})
+Traceback (most recent call last):
+...
+mipwright.errors.MipwrightError: [model] model 'x': 4 problems
+  - calendar: missing
+  - reader: missing
+  - variables.chl.files: a stream fact; it belongs on the variable's stream
+  - variables.chl.streams: missing
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from importlib.resources.abc import Traversable
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Protocol, runtime_checkable
+
+import xarray as xr
+import yaml
+
+from mipwright import canonical, timemethod
+from mipwright.errors import MipwrightError
+from mipwright.units import Correction, seconds
+
+LAYOUTS = ("regular", "unstructured")
+FREQUENCIES = ("1hr", "3hr", "6hr", "day", "mon", "yr")
+# Facts about a set of files, and facts about a quantity in every file it is in (ADR 0020).
+STREAM_FACTS = ("grid", "files", "frequency", "time_method", "accumulated")
+VARIABLE_FACTS = (
+    "streams",
+    "variable",
+    "units",
+    "units_correction",
+    "mask",
+    "missing_means",
+    "level_kind",
+)
+
+
+@dataclass(frozen=True)
+class Grid:
+    """A model grid. ``provider`` names the grid provider that builds its geometry (``in_file``:
+    the coordinates are in the output files; ``fesom_mesh``: from FESOM mesh files at ``path``).
+    ``label`` is the registered CMIP7 grid label; ``description`` goes into the files' ``grid``
+    attribute. ``levels`` names the coordinate entry of each generic level on this grid
+    (``{olevel: depth_coord}`` for z-levels). ``fields`` names what the provider gives besides
+    coordinates (``cell_area``): recipes use them like variables, for fixed fields."""
+
+    name: str
+    provider: str
+    layout: str
+    label: str
+    path: str | None = None
+    description: str | None = None
+    levels: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Fill:
+    """A reviewed fact: where the file has no value (its fill), the value is ``value``, because
+    ``reason`` (FESOM writes sea ice only where there is ice: missing is ice-free, 0)."""
+
+    value: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class Stream:
+    """A set of files the model writes (an XIOS ``file_def``, an ICON ``output_nml``): on
+    ``grid``, named by ``files`` (``{variable}`` is a variable's name in the files, ``{year}``
+    the year), at ``frequency`` (``mon``, ``day``, ...). ``time_method`` and ``accumulated`` are
+    said here when they hold for every field in it."""
+
+    name: str
+    grid: str
+    files: str
+    frequency: str
+    time_method: str | None = None
+    accumulated: str | None = None
+
+
+@dataclass(frozen=True)
+class Quantity:
+    """A variable in the model description: what is true of it in every file it is in, and the
+    streams it is in. ``variable`` is its name in the files where that differs from its key
+    (ADR 0019). ``level_kind`` applies in a stream whose files give it levels."""
+
+    name: str
+    streams: tuple[str, ...]
+    variable: str | None = None
+    units: str | None = None
+    units_correction: Correction | None = None
+    mask: str | None = None
+    missing_means: Fill | None = None
+    level_kind: str | None = None
+
+    @property
+    def in_file(self) -> str:
+        """The variable's name in its files."""
+        return self.variable or self.name
+
+
+@dataclass(frozen=True)
+class ModelVariable:
+    """One variable in one stream, as one output reads it (``ModelDescription.resolve``). Its
+    ``name`` is the name the recipe uses (``NPPn``, or ``NPPn@fesom_day`` naming the stream);
+    ``variable`` is its name in the files, where that differs. Readers look it up by ``in_file``
+    and give it as ``name``. ``stream`` and ``frequency`` say which files it was read from.
+
+    ``units``: used where a file has no units attribute, never over one it has; except that a
+    dimensionless value refines a file's ``1``, which says dimensionless but not on what scale
+    (``g kg-1``, ``%``, or ``1`` to confirm a plain fraction).
+    ``units_correction``: a reviewed fix where the file's units attribute is wrong or not CF
+    (``found``, the right ``units``, the ``reason``). It applies only while the file still says
+    ``found``.
+    ``accumulated``: the accumulation period (``1h``) for fields summed since the last output.
+    ``mask``: where the values are valid (``sea``); ``level_kind``: what its levels are.
+    ``time_method``: how it was sampled in time (``mean``, ``point``, ``maximum``, ``minimum``,
+    ``sum``), for files that don't say (``mipwright.timemethod``, ADR 0015).
+    ``missing_means``: what a missing value (the file's fill) stands for, with its reason
+    (``Fill``); the run fills it in after reading, for this variable only (ADR 0016).
+    """
+
+    name: str
+    grid: str
+    files: str
+    units: str | None = None
+    accumulated: str | None = None
+    mask: str | None = None
+    level_kind: str | None = None
+    units_correction: Correction | None = None
+    time_method: str | None = None
+    missing_means: Fill | None = None
+    variable: str | None = None
+    stream: str | None = None
+    frequency: str | None = None
+
+    @property
+    def in_file(self) -> str:
+        """The variable's name in its files.
+
+        >>> ModelVariable("NPPn@fesom_day", "core3", "x", variable="NPPn").in_file
+        'NPPn'
+        """
+        return self.variable or self.name
+
+
+def by_file_name(variables: Sequence[ModelVariable]) -> dict[str, ModelVariable]:
+    """The variables read together, by their name in the files. Two that share a file name
+    (``NPPn`` and ``NPPn@fesom_day``, both ``NPPn`` in the files) can't be told apart once their
+    files are read together: a ``[model]`` error.
+
+    >>> sorted(by_file_name([ModelVariable("NPPn@fesom_day", "g", "x", variable="NPPn")]))
+    ['NPPn']
+    """
+    owners: dict[str, list[str]] = {}
+    for v in variables:
+        owners.setdefault(v.in_file, []).append(v.name)
+    shared = [
+        f"{', '.join(sorted(names))} are all {source!r} in the files"
+        for source, names in sorted(owners.items())
+        if len(names) > 1
+    ]
+    if shared:
+        raise MipwrightError(
+            "model", "variables read together share a name in the files", tuple(shared)
+        )
+    return {v.in_file: v for v in variables}
+
+
+@dataclass(frozen=True)
+class ModelDescription:
+    """A model as mipwright sees it: its calendar, its reader's name, its grids, the streams of
+    files it writes and the variables in them. ``from_yaml`` loads one from a plugin's file."""
+
+    name: str
+    calendar: str
+    reader: str
+    grids: Mapping[str, Grid] = field(default_factory=lambda: MappingProxyType({}))
+    streams: Mapping[str, Stream] = field(default_factory=lambda: MappingProxyType({}))
+    variables: Mapping[str, Quantity] = field(default_factory=lambda: MappingProxyType({}))
+
+    def field_grid(self, name: str) -> Grid | None:
+        """The grid that has field ``name``, if one has."""
+        return next((g for g in self.grids.values() if name in g.fields), None)
+
+    def inputs(self) -> list[str]:
+        """Every name a recipe may use: the variables, ``variable@stream`` for a variable in
+        several streams, and the grids' fields."""
+        named = (
+            f"{v.name}@{s}"
+            for v in self.variables.values()
+            if len(v.streams) > 1
+            for s in v.streams
+        )
+        fields = (f for g in self.grids.values() for f in g.fields)
+        return sorted({*self.variables, *named, *fields})
+
+    def choose_stream(self, name: str, frequency: str | None) -> tuple[str, str]:
+        """The stream that serves recipe input ``name`` for an output at ``frequency``, and
+        why (ADR 0020): the one named (``NPPn@fesom_day``), the variable's only stream, or the
+        one at the output's frequency. The run never picks a finer stream to average: with
+        none at the output's frequency, the recipe names one (in ``time_mean``).
+
+        >>> m = ModelDescription.from_mapping({
+        ...     "name": "m", "calendar": "standard", "reader": "r",
+        ...     "grids": {"g": {"provider": "in_file", "layout": "regular", "label": "g1"}},
+        ...     "streams": {
+        ...         "mon": {"grid": "g", "files": "{variable}.nc", "frequency": "mon"},
+        ...         "day": {"grid": "g", "files": "{variable}_day.nc", "frequency": "day"},
+        ...     },
+        ...     "variables": {"NPPn": {"streams": ["mon", "day"]}},
+        ... })
+        >>> m.choose_stream("NPPn", "day"), m.choose_stream("NPPn@day", "mon")
+        (('day', "the output's frequency"), ('day', 'named in the recipe'))
+        >>> m.choose_stream("NPPn", "yr")
+        Traceback (most recent call last):
+        ...
+        mipwright.errors.MipwrightError: [recipe] NPPn: in streams mon (mon), day (day), none at ...
+        """
+        key, _, named = name.partition("@")
+        if key not in self.variables:
+            raise MipwrightError("recipe", f"{name}: not a variable of model {self.name!r}")
+        streams = self.variables[key].streams
+        if named:
+            if named not in streams:
+                raise MipwrightError(
+                    "recipe",
+                    f"{name}: {key} is not in stream {named!r} (streams: {', '.join(streams)})",
+                )
+            return named, "named in the recipe"
+        if len(streams) == 1:
+            return streams[0], "its only stream"
+        at = [s for s in streams if self.streams[s].frequency == frequency]
+        if len(at) == 1:
+            return at[0], "the output's frequency"
+        listed = ", ".join(f"{s} ({self.streams[s].frequency})" for s in streams)
+        why = (
+            f"{len(at)} at the output's frequency {frequency}"
+            if at
+            else f"none at the output's frequency {frequency}"
+        )
+        raise MipwrightError(
+            "recipe",
+            f"{name}: in streams {listed}, {why}; name one in the recipe, in backticks: "
+            f"`{key}@{(at or streams)[0]}`",
+        )
+
+    def resolve(self, name: str, frequency: str | None) -> ModelVariable:
+        """Recipe input ``name`` for an output at ``frequency``: the variable in its chosen
+        stream (``choose_stream``), with the facts of both."""
+        stream = self.streams[self.choose_stream(name, frequency)[0]]
+        return self._in_stream(name, stream)
+
+    def readable(self) -> dict[str, ModelVariable]:
+        """Every variable in every stream it is in, by the name a recipe would use for it:
+        ``NPPn`` for a variable in one stream, ``NPPn@fesom_day`` for each of several."""
+        out: dict[str, ModelVariable] = {}
+        for v in self.variables.values():
+            for s in v.streams:
+                name = v.name if len(v.streams) == 1 else f"{v.name}@{s}"
+                out[name] = self._in_stream(name, self.streams[s])
+        return out
+
+    def _in_stream(self, name: str, stream: Stream) -> ModelVariable:
+        q = self.variables[name.partition("@")[0]]
+        return ModelVariable(
+            name=name,
+            grid=stream.grid,
+            files=stream.files.replace("{variable}", q.in_file),
+            units=q.units,
+            accumulated=stream.accumulated,
+            mask=q.mask,
+            level_kind=q.level_kind,
+            units_correction=q.units_correction,
+            time_method=stream.time_method,
+            missing_means=q.missing_means,
+            variable=q.in_file if q.in_file != name else None,
+            stream=stream.name,
+            frequency=stream.frequency,
+        )
+
+    @classmethod
+    def from_yaml(cls, path: Path | Traversable) -> ModelDescription:
+        """Load from a YAML file (or a package resource); a YAML error is a ``[model]`` error
+        naming the file."""
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as err:
+            raise MipwrightError("model", f"{path}: {err}") from err
+        if not isinstance(data, Mapping):
+            raise MipwrightError("model", f"{path}: expected a mapping at the top")
+        return cls.from_mapping(data)
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> ModelDescription:
+        """Build from plain data (parsed YAML). Raises one ``MipwrightError`` with every problem."""
+        problems: list[str] = []
+        top = _fields(
+            data, "", ("name", "calendar", "reader"), ("grids", "streams", "variables"), problems
+        )
+        _text(top, "", ("name", "calendar", "reader"), problems)
+        grids_declared = _section(data, "grids", problems)
+        grids: dict[str, Grid] = {}
+        for gname, g in sorted(grids_declared.items()):
+            got = _fields(
+                g,
+                f"grids.{gname}.",
+                ("provider", "layout", "label"),
+                ("path", "description", "levels", "fields"),
+                problems,
+            )
+            texts = ("provider", "layout", "label", "path", "description")
+            _text(got, f"grids.{gname}.", texts, problems)
+            names = got.get("fields", [])
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                problems.append(f"grids.{gname}.fields: expected a list of names")
+                got.pop("fields")
+            elif "fields" in got:
+                got["fields"] = tuple(names)
+            levels = got.get("levels", {})
+            if not isinstance(levels, Mapping) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in levels.items()
+            ):
+                problems.append(f"grids.{gname}.levels: expected a mapping of names to names")
+                got.pop("levels")
+            elif "levels" in got:
+                got["levels"] = MappingProxyType(dict(levels))
+            if "layout" in got and got["layout"] not in LAYOUTS:
+                problems.append(f"grids.{gname}.layout: {got['layout']!r}, one of {LAYOUTS}")
+            elif {"provider", "layout", "label"} <= got.keys():
+                grids[gname] = Grid(name=gname, **got)
+        streams: dict[str, Stream] = {}
+        for sname, st in sorted(_section(data, "streams", problems).items()):
+            where = f"streams.{sname}."
+            misplaced = sorted(k for k in st if k in VARIABLE_FACTS)
+            problems += [
+                f"{where}{k}: a variable fact; it belongs on each variable in the stream"
+                for k in misplaced
+            ]
+            rest = {k: v for k, v in st.items() if k not in misplaced}
+            got = _fields(
+                rest,
+                where,
+                ("grid", "files", "frequency"),
+                ("time_method", "accumulated"),
+                problems,
+            )
+            _text(got, where, STREAM_FACTS, problems)
+            if isinstance(got.get("accumulated"), str):
+                try:
+                    seconds(got["accumulated"], layer="model")
+                except MipwrightError as err:
+                    problems.append(f"{where}accumulated: {err.message}")
+            if "frequency" in got and got["frequency"] not in FREQUENCIES:
+                problems.append(
+                    f"{where}frequency: {got['frequency']!r}, one of {', '.join(FREQUENCIES)}"
+                )
+            if "time_method" in got:
+                problems += timemethod.check(str(got["time_method"]), f"{where}time_method")
+            if "grid" in got and got["grid"] not in grids_declared:
+                known = ", ".join(sorted(grids_declared)) or "none"
+                problems.append(f"{where}grid: {got['grid']!r} is not in grids (grids: {known})")
+            elif {"grid", "files", "frequency"} <= got.keys():
+                streams[sname] = Stream(name=sname, **got)
+        streams_declared = _section(data, "streams", [])
+        variables: dict[str, Quantity] = {}
+        for vname, v in sorted(_section(data, "variables", problems).items()):
+            where = f"variables.{vname}."
+            misplaced = sorted(k for k in v if k in STREAM_FACTS)
+            problems += [
+                f"{where}{k}: a stream fact; it belongs on the variable's stream" for k in misplaced
+            ]
+            rest = {k: x for k, x in v.items() if k not in misplaced}
+            got = _fields(rest, where, ("streams",), VARIABLE_FACTS[1:], problems)
+            _text(got, where, ("units", "mask", "level_kind"), problems)
+            kind = got.get("level_kind")
+            if isinstance(kind, str) and kind not in canonical.LEVEL_KINDS:
+                problems.append(
+                    f"{where}level_kind: {kind!r}, one of {', '.join(canonical.LEVEL_KINDS)}"
+                )
+            if "units_correction" in got:
+                got["units_correction"] = _correction(
+                    got["units_correction"], f"{where}units_correction", problems
+                )
+            if "missing_means" in got:
+                got["missing_means"] = _fill(
+                    got["missing_means"], f"{where}missing_means", problems
+                )
+            if "variable" in got and not (isinstance(got["variable"], str) and got["variable"]):
+                problems.append(f"{where}variable: expected a non-empty string")
+            names = got.get("streams")
+            if "streams" not in got:
+                continue
+            if not (isinstance(names, list) and names and all(isinstance(n, str) for n in names)):
+                problems.append(f"{where}streams: expected a list of stream names")
+                continue
+            unknown = [n for n in names if n not in streams_declared]
+            if unknown:
+                known = ", ".join(sorted(streams_declared)) or "none"
+                problems.append(
+                    f"{where}streams: {', '.join(map(repr, unknown))} not in streams"
+                    f" (streams: {known})"
+                )
+            elif len(set(names)) != len(names):
+                problems.append(f"{where}streams: a stream is listed twice")
+            elif not misplaced:
+                got["streams"] = tuple(names)
+                variables[vname] = Quantity(name=vname, **got)
+        in_stream: dict[tuple[str, str], list[str]] = {}
+        for q in variables.values():
+            for sname in q.streams:
+                in_stream.setdefault((sname, q.in_file), []).append(q.name)
+        problems += [
+            f"streams.{sname}: {', '.join(sorted(qs))} are all {f!r} in its files"
+            for (sname, f), qs in sorted(in_stream.items())
+            if len(qs) > 1
+        ]
+        owners: dict[str, list[str]] = {}
+        for g in grids.values():
+            for f in g.fields:
+                owners.setdefault(f, []).append(g.name)
+        problems += [
+            f"grids.{', '.join(gs)}.fields: {f!r} is on {len(gs)} grids; recipes can't tell which"
+            for f, gs in sorted(owners.items())
+            if len(gs) > 1
+        ]
+        problems += [
+            f"variables.{f}: also a field of grid {gs[0]!r}; recipes can't tell which"
+            for f, gs in sorted(owners.items())
+            if f in variables
+        ]
+        name = top.get("name", "?")
+        if problems:
+            n = len(problems)
+            raise MipwrightError(
+                "model", f"model {name!r}: {n} problem{'s' * (n != 1)}", tuple(problems)
+            )
+        return cls(
+            name=name,
+            calendar=top["calendar"],
+            reader=top["reader"],
+            grids=MappingProxyType(grids),
+            streams=MappingProxyType(streams),
+            variables=MappingProxyType(variables),
+        )
+
+
+@dataclass(frozen=True)
+class Geometry:
+    """A grid's geometry in canonical names: ``coords`` holds ``lat``, ``lon`` (and
+    ``lat_vertices``, ``lon_vertices``, ``level``, ``level_bounds`` when known) as coordinates
+    only; ``fields`` holds the grid's fields (``Grid.fields``) as data variables with units, on
+    the same dimensions."""
+
+    layout: str
+    coords: xr.Dataset
+    fields: xr.Dataset = field(default_factory=xr.Dataset)
+
+
+@runtime_checkable
+class GridProvider(Protocol):
+    """Builds a grid's geometry, e.g. from mesh files. Registered under ``mipwright.grids``."""
+
+    name: str
+
+    def geometry(self, grid: Grid, sample: xr.Dataset | None) -> Geometry: ...
+
+
+class InFile:
+    """The ``in_file`` grid provider: the coordinates are in the output files, so the reader
+    finds them there; the geometry it returns is empty."""
+
+    name = "in_file"
+
+    def geometry(self, grid: Grid, sample: xr.Dataset | None) -> Geometry:
+        return Geometry(layout=grid.layout, coords=xr.Dataset())
+
+
+IN_FILE = InFile()
+
+
+@runtime_checkable
+class Reader(Protocol):
+    """Opens a model's output files and returns them in canonical form (``canonical.py``), lazily.
+    Registered under ``mipwright.readers``. Model names and quirks end here. ``geometry`` is
+    what the grid's provider gives; its ``coords`` are empty for a grid whose coordinates are in
+    the files (``in_file``)."""
+
+    name: str
+
+    def read(
+        self, files: Sequence[Path], variables: Sequence[ModelVariable], geometry: Geometry
+    ) -> xr.Dataset: ...
+
+
+@runtime_checkable
+class FileFinder(Protocol):
+    """Optional, for a reader whose files can't be named by ``{year}`` alone (ICON names each file
+    after the stamp at the end of its interval, so December is in next year's first file): the
+    files that hold ``year`` of ``variable`` under ``directory``. A file it expects but can't
+    find is returned anyway, so the run reports it missing. Without it, ``year_files`` applies."""
+
+    def files(self, variable: ModelVariable, directory: Path, year: int) -> list[Path]: ...
+
+
+def file_finder(reader: object) -> Callable[[ModelVariable, Path, int], list[Path]]:
+    """How ``reader`` finds a year's files: its own ``files`` (``FileFinder``), else
+    ``year_files``."""
+    return reader.files if isinstance(reader, FileFinder) else year_files
+
+
+def year_files(variable: ModelVariable, directory: Path, year: int) -> list[Path]:
+    """The default: ``variable.files`` with ``{year}`` filled in, under ``directory``.
+
+    >>> v = ModelVariable(name="2t", grid="oifs", files="atm_1m_2t_{year}-{year}.nc")
+    >>> year_files(v, Path("out"), 1850)
+    [PosixPath('out/atm_1m_2t_1850-1850.nc')]
+    >>> year_files(ModelVariable(name="t", grid="g", files="t_{stamp}.nc"), Path("out"), 1850)
+    Traceback (most recent call last):
+    ...
+    mipwright.errors.MipwrightError: [model] t: files 't_{stamp}.nc' has {stamp}; ...
+    """
+    try:
+        return [directory / variable.files.format(year=year)]
+    except (KeyError, IndexError, ValueError) as err:
+        raise MipwrightError(
+            "model",
+            f"{variable.name}: files {variable.files!r} has {{{err.args[0] if err.args else ''}}}"
+            "; only {year} is filled in, unless the reader finds its own files (FileFinder)",
+        ) from err
+
+
+def _correction(data: Any, where: str, problems: list[str]) -> Correction | None:
+    if not isinstance(data, Mapping):
+        problems.append(f"{where}: expected a mapping with found, units and reason")
+        return None
+    got = _fields(data, f"{where}.", ("found", "units", "reason"), (), problems)
+    bad = sorted(k for k, v in got.items() if not isinstance(v, str) or not v.strip())
+    problems += [f"{where}.{k}: expected a non-empty string" for k in bad]
+    return Correction(**got) if len(got) == 3 and not bad else None
+
+
+def _fill(data: Any, where: str, problems: list[str]) -> Fill | None:
+    if not isinstance(data, Mapping):
+        problems.append(f"{where}: expected a mapping with value and reason")
+        return None
+    got = _fields(data, f"{where}.", ("value", "reason"), (), problems)
+    value, reason = got.get("value"), got.get("reason")
+    ok = True
+    if "value" in got and (isinstance(value, bool) or not isinstance(value, int | float)):
+        problems.append(f"{where}.value: expected a number, got {value!r}")
+        ok = False
+    if "reason" in got and (not isinstance(reason, str) or not reason.strip()):
+        problems.append(f"{where}.reason: expected a non-empty string")
+        ok = False
+    if not ok or not isinstance(value, int | float) or not isinstance(reason, str):
+        return None
+    return Fill(float(value), reason)
+
+
+def _section(data: Mapping[str, Any], key: str, problems: list[str]) -> Mapping[str, Any]:
+    section = data.get(key, {})
+    if not isinstance(section, Mapping):
+        problems.append(f"{key}: expected a mapping, got {type(section).__name__}")
+        return {}
+    named = {k: v for k, v in section.items() if isinstance(k, str)}
+    problems += [
+        f"{key}: the name {k!r} is not text; put it in quotes (YAML reads NO and ON as false and "
+        "true)"
+        for k in section
+        if not isinstance(k, str)
+    ]
+    bad = sorted(k for k, v in named.items() if not isinstance(v, Mapping))
+    problems += [f"{key}.{k}: expected a mapping" for k in bad]
+    return {k: v for k, v in named.items() if k not in bad}
+
+
+def _text(got: dict[str, Any], where: str, keys: Sequence[str], problems: list[str]) -> None:
+    """Take out of ``got`` the ``keys`` that must be text and aren't (``units: 1``), each a
+    problem."""
+    for key in keys:
+        if key in got and not isinstance(got[key], str):
+            value = got.pop(key)
+            said = "nothing" if value is None else f"{value!r}, which YAML reads as no text"
+            problems.append(f"{where}{key}: expected text, got {said}; put it in quotes")
+
+
+def _fields(
+    data: Mapping[str, Any],
+    where: str,
+    required: tuple[str, ...],
+    optional: tuple[str, ...],
+    problems: list[str],
+) -> dict[str, Any]:
+    got: dict[str, Any] = {}
+    for key in required:
+        if key not in data:
+            problems.append(f"{where}{key}: missing")
+        else:
+            got[key] = data[key]
+    known = (*required, *optional)
+    for key in sorted(data, key=str):
+        if key in optional:
+            got[key] = data[key]
+        elif key not in known:
+            problems.append(f"{where}{key}: unknown key (known: {', '.join(sorted(known))})")
+    return got

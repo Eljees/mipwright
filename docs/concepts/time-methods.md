@@ -1,0 +1,56 @@
+---
+hide:
+  - toc
+---
+
+# Time methods
+
+Two monthly files can look exactly alike: the same name, the same units, 12 time steps a year.
+In one, each value is the mean over the month. In the other, it is a snapshot taken at one moment
+of the month. Only the first is what CMIP means by a monthly mean.
+
+So mipwright keeps track of *how* each input was sampled in time. There are five methods, named
+as in CF's `cell_methods`: `mean`, `point` (a snapshot), `maximum`, `minimum` and `sum`. In the
+CMIP7 tables that come with mipwright, 660 of 892 entries ask for a plain mean and 182 for point
+values.
+
+<figure class="mw-figure">
+--8<-- "i10-time-methods.svg"
+<figcaption>An input can only make an output of its own kind. Only means can be made from a finer
+input, because the mean of daily means is the monthly mean.</figcaption>
+</figure>
+
+## Why so strict
+
+**A mean of snapshots** can be close to the true mean if there are many of them. With one a
+month, it isn't a mean at all. The files don't say which of the two is good enough, so
+mipwright refuses both. Have the model write means, or use the point version of the output
+(`tpt`) if the data request has one.
+
+**A mean of maxima** is not a maximum. Averaging the daily maxima of a month gives a typical hot
+day, and a monthly `time: maximum` asks for the hottest moment. The units and the time axis would
+be right in both cases, and nobody would notice from the file. So `time_mean` works only
+for outputs that are means:
+
+```text
+[recipe] atmos.tas.tmax-h2m-hxy-u.mon.glb: the output is a time maximum ('area: mean time: maximum'); time_mean can't make it; read a mon stream of time method maximum, without time_mean
+```
+
+!!! note "Monthly means of daily maxima"
+
+    CMIP7 also asks for the typical hot day, as its own output (`tmaxavg`, `time: maximum within
+    days time: mean over days`). It would be `time_mean` of daily maxima, but mipwright can't
+    write these outputs yet: no [axis kind](axis-kinds.md) takes their time axis.
+
+## Who says how it was sampled
+
+The file, if it can: XIOS writes `online_operation`, and AWI-ESM3's reader passes it on. If the
+file doesn't say, the model description does (`time_method: point` on the stream). If they
+disagree, one of them is wrong, and mipwright stops.
+
+If neither says, mipwright assumes a mean, as most output is. The run record then has an entry
+`assumed_time_method`, for someone who knows the model to look at
+([Assumptions, in the open](../using/records.md#assumptions-in-the-open)).
+
+More: [ADR 0015](../adr/0015-time-methods.md), [ADR 0017](../adr/0017-time-mean-in-recipes.md),
+[ADR 0022](../adr/0022-no-means-from-point-samples.md).

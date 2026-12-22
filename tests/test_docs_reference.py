@@ -1,0 +1,211 @@
+"""The reference pages (docs/reference/) against the code: what the code takes is written down,
+what is written down is still taken, and the examples on the pages load. Also the counts on the
+status page and its picture, and the list of decisions.
+
+The pages are written by hand, so nothing else would notice a new key missing from them."""
+
+import inspect
+import re
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import fields
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from mipwright import canonical, conformance, model, timemethod
+from mipwright.cli import main
+from mipwright.errors import LAYERS, MipwrightError
+from mipwright.kinds import AxisKind
+from mipwright.model import Fill, Geometry, Grid, ModelDescription
+from mipwright.plugins import GROUPS
+from mipwright.recipe import Operation, parse
+from mipwright.recipe.operations import BUILTIN
+from mipwright.run import Plugins, RunFile
+from mipwright.spec import tables
+from mipwright.spec.compile import Claim, compile_variable
+from mipwright.units import Correction
+from mipwright.write import _TIME_RANGE, Identity, Parent
+
+PAGES = Path(__file__).parents[1] / "docs" / "reference"
+
+# Each RunFile field and the run file key it is read from. A new field fails the test below
+# until it has its key here, and the key its row on the page.
+RUN_KEYS = {
+    "model": "model",
+    "recipes": "recipes",
+    "identity": "identity",
+    "input_directory": "directory",
+    "years": "years",
+    "output_root": "root",
+    "version": "version",
+    "select": "select",
+    "months": "months",
+    "grid_paths": "grids",
+}
+SECTIONS = {"input", "output", "cmip", "tables", "vocabulary"}
+
+
+def page(name: str) -> str:
+    return (PAGES / f"{name}.md").read_text(encoding="utf-8")
+
+
+def keys(text: str) -> set[str]:
+    """The names in the first column of a page's tables: ``| `path` | ...``."""
+    cells = re.findall(r"^\| ((?:`[^`]+`(?:, )?)+) \|", text, flags=re.MULTILINE)
+    return {name for cell in cells for name in re.findall(r"`([^`]+)`", cell)}
+
+
+def words(text: str) -> set[str]:
+    """Every word inside backticks."""
+    return {w for code in re.findall(r"`([^`\n]+)`", text) for w in re.findall(r"[\w.-]+", code)}
+
+
+def example(name: str) -> str:
+    """The page's first YAML block."""
+    found = re.search(r"```yaml\n(.*?)```", page(name), flags=re.DOTALL)
+    assert found, f"{name}.md has no YAML example"
+    return found.group(1)
+
+
+def names(cls: Any) -> set[str]:
+    """A dataclass's fields."""
+    return {f.name for f in fields(cls)}
+
+
+def test_run_file_keys(tmp_path):
+    assert names(RunFile) - {"path"} == set(RUN_KEYS)
+    (tmp_path / "run.yaml").write_text("nosuchkey: 1\n")
+    with pytest.raises(MipwrightError) as err:
+        RunFile.load(tmp_path / "run.yaml")
+    known = re.search(r"nosuchkey: unknown key \(known: (.*)\)", str(err.value))
+    assert known
+    taken = set(known.group(1).split(", ")) | set(RUN_KEYS.values()) | SECTIONS
+    taken |= names(Identity) | (names(Parent) - {"activity_id", "experiment_id", "mip_era"})
+    assert keys(page("run-file")) == taken
+
+
+def test_run_file_example_loads(tmp_path):
+    (tmp_path / "run.yaml").write_text(example("run-file"))
+    (tmp_path / "recipes.yaml").write_text(example("recipes"))
+    assert len(RunFile.load(tmp_path / "run.yaml").select) == 5
+
+
+def test_model_description_keys():
+    text = page("model-description")
+    taken = {"name", "calendar", "reader", "grids", "streams", "variables"}
+    taken |= (names(Grid) - {"name"}) | {*model.STREAM_FACTS, *model.VARIABLE_FACTS}
+    assert keys(text) == taken | names(Correction) | names(Fill)
+    values = {*model.LAYOUTS, *model.FREQUENCIES, *timemethod.METHODS, *canonical.LEVEL_KINDS}
+    assert values - words(text) == set()
+
+
+def test_model_description_example_loads():
+    described = ModelDescription.from_mapping(yaml.safe_load(example("model-description")))
+    assert described.inputs() == ["sst"]
+
+
+def test_operations():
+    text = page("recipes")
+    headings = dict(re.findall(r"^### `(\w+)\((.*)\)`$", text, flags=re.MULTILINE))
+    assert set(headings) == set(BUILTIN)
+    for name, op in BUILTIN.items():
+        parameters = [
+            p.name if p.default is p.empty else f"{p.name}={p.default!r}"
+            for p in inspect.signature(op.function).parameters.values()
+        ]
+        if op.resamples_time:  # evaluate passes the periods, the recipe doesn't
+            parameters = parameters[:-1]
+        assert headings[name].replace('"', "'") == ", ".join(parameters)
+
+
+def test_recipe_examples_parse():
+    variables = {"2t", "tisr", "tsr", "NPPn", "NPPd", "DFe", "a_ice"}
+    for text in yaml.safe_load(example("recipes")).values():
+        assert parse(text, variables, BUILTIN).inputs
+
+
+def test_canonical_names():
+    text = page("canonical-form")
+    needed = {*canonical.DIMS, *canonical.SUPPORT, *canonical.LEVEL_KINDS, *timemethod.METHODS}
+    needed |= {canonical.ACCUMULATED, timemethod.ATTR, "units", "positive", "level_kind", "mask"}
+    assert needed - words(text) == set()
+
+
+def test_cli_commands_and_options(capsys):
+    def usage(*command: str) -> str:
+        with pytest.raises(SystemExit):
+            main([*command, "--help"])
+        return capsys.readouterr().out
+
+    def commands(text: str) -> list[str]:
+        found = re.search(r"\{([\w,]+)\}", text)
+        return found.group(1).split(",") if found else []
+
+    text = page("cli")
+    options = set(re.findall(r"--\w+", usage()))
+    for command in commands(usage()):
+        assert f"`mipwright {command}" in text
+        options |= set(re.findall(r"--\w+", usage(command)))
+        for action in commands(usage(command)):
+            assert f"`mipwright {command} {action}" in text
+            options |= set(re.findall(r"--\w+", usage(command, action)))
+    assert {k.split()[0] for k in keys(text) if k.startswith("--")} == options
+
+
+def test_python_interfaces_and_kit():
+    text = page("python")
+    taken = {*GROUPS, *names(Operation), *names(Geometry), *conformance.READER_CHECKS}
+    empty = ModelDescription(name="m", calendar="noleap", reader="none")
+    taken |= {r.name for r in conformance.check_model(empty, {})}
+    for protocol in (model.Reader, model.FileFinder, model.GridProvider, AxisKind):
+        assert protocol.__name__ in words(text)
+        taken |= {n for n in vars(protocol) if not n.startswith("_")}
+        taken |= set(protocol.__annotations__)
+    taken |= {
+        n
+        for n, f in inspect.getmembers(conformance, inspect.isfunction)
+        if f.__module__ == "mipwright.conformance" and not n.startswith("_")
+    }
+    assert taken - words(text) == set()
+    assert set(LAYERS) - words(text) == set()
+
+
+def missing(branded: str, kinds: Mapping[str, Claim]) -> str:
+    """What stands between mipwright and an output of the data request; "" for nothing."""
+    for horizontal in ("regular_xy", "unstructured_xy"):
+        try:
+            compile_variable(
+                branded, horizontal=horizontal, kinds=kinds, levels={"olevel": "depth_coord"}
+            )
+        except MipwrightError as err:
+            if "no vendored table" in err.message:
+                return "table"
+            levels = any("'alevel'" in p or "'alevhalf'" in p for p in err.problems)
+            return "model levels" if levels else "axis or region"
+    frequency = branded.split(".")[3]
+    return "" if frequency in {*_TIME_RANGE, "fx"} else "frequency"
+
+
+def test_status_counts():
+    """The numbers on the status page: every output of the data request, compiled."""
+    kinds = {name: kind.claims for name, kind in Plugins.installed().kinds.items()}
+    outputs = sorted(tables._descriptions())
+    found = Counter(missing(b, kinds) for b in outputs)
+    status = (PAGES.parent / "status.md").read_text(encoding="utf-8")
+    assert f"has {len(outputs)} outputs. For {found['']} of them" in status
+    rows = [int(n) for n in re.findall(r"^\| (\d+) \| \*\*", status, flags=re.MULTILINE)]
+    parts = [found[k] for k in ("table", "axis or region", "model levels", "frequency")]
+    assert rows == parts
+    picture = (PAGES.parent / "assets" / "i17-coverage.svg").read_text(encoding="utf-8")
+    drawn = re.findall(r'<text class="h"[^>]*>(\d+)</text>', picture)
+    assert [int(n) for n in drawn] == [found[""], *parts]
+
+
+def test_every_decision_is_listed():
+    listed = re.findall(
+        r"\.\./adr/([\w-]+\.md)", (PAGES.parent / "development" / "decisions.md").read_text()
+    )
+    assert sorted(listed) == sorted(p.name for p in (PAGES.parent / "adr").glob("*.md"))

@@ -1,0 +1,79 @@
+"""The conformance kit on the AWI-ESM3 plugin: every variable of the model description, two years,
+on files laid out as XIOS writes them (FESOM's mesh written here, as the description's mesh path
+is on Levante)."""
+
+from dataclasses import replace
+
+import awiesm3
+from xios_files import (
+    PLEV19,
+    SUBDAILY_UNITS,
+    mesh_diag,
+    subdaily,
+    write,
+    write_fesom,
+    write_native,
+)
+
+from mipwright.conformance import (
+    check_model,
+    check_reader,
+    factor_review,
+    failures,
+    sign_review,
+    time_review,
+)
+
+MODEL = awiesm3.model()
+YEARS = (1850, 1851)
+REMAPPED = {
+    "2t": ("K", {}),
+    "tisr": ("J m-2", {}),
+    "tsr": ("J m-2", {}),
+    "t": ("K", {"levels": PLEV19}),
+    "sp": ("Pa", {"value": 101325.0}),
+}
+
+
+def test_model_and_recipes_conform():
+    assert failures(check_model(MODEL, awiesm3.recipes())) == []
+
+
+def test_every_grid_is_described():
+    # The written files' global `grid` attribute; core3 lost its description once, unnoticed.
+    assert [name for name, grid in sorted(MODEL.grids.items()) if not grid.description] == []
+
+
+def test_reader_conforms_for_every_variable(tmp_path):
+    for year in YEARS:
+        for name, (units, kwargs) in REMAPPED.items():
+            write(tmp_path, name, units, year=year, **kwargs)
+        for name in ("tasmax", "tasmin"):
+            write_native(tmp_path, name, year=year)
+        write_native(tmp_path, "sfcWindmax", "m s-1", year=year)
+        for name, variable in MODEL.readable().items():
+            if name == "a_ice":  # as written: daily, a bare 1, ice-free nodes missing
+                write_fesom(tmp_path, name, "1", year=year, daily=True, missing=[2])
+            elif variable.grid == "core3":
+                correction = variable.units_correction
+                units = correction.found if correction else "mol m-3"
+                write_fesom(tmp_path, name, units, year=year)
+            elif variable.frequency in ("1hr", "3hr", "6hr"):
+                units = SUBDAILY_UNITS[variable.in_file]
+                write_native(
+                    tmp_path, name, units, year=year, month=None, **subdaily(variable.stream)
+                )
+    mesh = mesh_diag(tmp_path / "core3")
+    model = replace(
+        MODEL, grids={**MODEL.grids, "core3": replace(MODEL.grids["core3"], path=str(mesh))}
+    )
+    results = check_reader(model, tmp_path, YEARS)
+    assert failures(results) == []
+    assert {r.status for r in results} == {"pass"}
+    assert factor_review(model, awiesm3.recipes(), tmp_path, YEARS[0]) == []  # every scale named
+    assert time_review(model, awiesm3.recipes(), tmp_path, YEARS[0]) == []  # every method stated
+
+
+def test_signs_to_review():
+    review = sign_review(MODEL, awiesm3.recipes())
+    assert any(line.startswith("atmos.rsut.") for line in review)

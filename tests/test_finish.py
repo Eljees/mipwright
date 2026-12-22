@@ -1,0 +1,196 @@
+from typing import cast
+
+import numpy as np
+import pytest
+import xarray as xr
+from helpers import LEVELS_HPA, canonical_data, native_data
+
+from mipwright import plugins
+from mipwright.errors import MipwrightError
+from mipwright.finish import check, finish
+from mipwright.kinds import AxisKind
+from mipwright.spec.compile import compile_variable
+
+KINDS = {n: cast(AxisKind, k) for n, k in plugins.load("mipwright.kinds").items()}
+CLAIMS = {name: kind.claims for name, kind in KINDS.items()}
+
+TAS = "atmos.tas.tavg-h2m-hxy-u.mon.glb"
+RSUT = "atmos.rsut.tavg-u-hxy-u.mon.glb"
+TA = "atmos.ta.tavg-p19-hxy-air.mon.glb"
+TASMAX = "atmos.tas.tmax-h2m-hxy-u.day.glb"
+
+
+def spec(branded):
+    return compile_variable(branded, horizontal="regular_xy", kinds=CLAIMS)
+
+
+def result(units="K", levels=None, **attrs):
+    ds = canonical_data(levels=levels)
+    ds["x"].attrs = {"units": units, **attrs}
+    return ds
+
+
+def test_tas():
+    out = finish(result(online_operation="average"), spec(TAS), KINDS).dataset
+    tas = out["tas"]
+    assert tas.dims == ("time", "lat", "lon")
+    assert tas.dtype == np.float32
+    assert tas.attrs == {
+        "standard_name": "air_temperature",
+        "long_name": "Near-Surface Air Temperature",
+        "comment": "near-surface (usually, 2 meter) air temperature",
+        "units": "K",
+        "cell_methods": "area: time: mean",
+        "cell_measures": "area: areacella",
+    }
+    assert tas.encoding == {
+        "dtype": "float32",
+        "_FillValue": np.float32(1e20),
+        "coordinates": "height",
+        "missing_value": np.float32(1e20),
+    }
+    assert sorted(map(str, out.data_vars)) == ["lat_bnds", "lon_bnds", "tas", "time_bnds"]
+    assert out.attrs == {}
+
+
+def test_coordinates_and_bounds_get_no_fill_value_or_coordinates_attribute():
+    out = finish(result(), spec(TAS), KINDS).dataset
+    for name in ("time", "lat", "lon", "height", "time_bnds", "lat_bnds", "lon_bnds"):
+        assert out[name].encoding.get("_FillValue", "unset") is None, name
+        assert out[name].encoding.get("coordinates", "unset") is None, name
+
+
+def test_every_check_ran_and_passed():
+    results = finish(result(), spec(TAS), KINDS).results
+    assert {r.status for r in results} <= {"pass", "na"}
+    assert [r.name for r in results][:2] == ["variable.attrs", "variable.dimensions"]
+    assert "scalar.value" in {r.name for r in results}
+
+
+def test_ta_dimensions_in_cf_order():
+    out = finish(result(levels=LEVELS_HPA), spec(TA), KINDS).dataset
+    assert out["ta"].dims == ("time", "plev", "lat", "lon")
+
+
+def test_units_are_converted_from_the_data():
+    data = result(units="degC")
+    out = finish(data, spec(TAS), KINDS).dataset
+    np.testing.assert_allclose(
+        out["tas"].sel(lat=60.0, lon=240.0).values,
+        data["x"].sel(lat=60.0, lon=-120.0).values + 273.15,
+        rtol=1e-6,
+    )
+
+
+def test_rsut_from_a_rate_passes_and_from_an_accumulation_fails():
+    assert finish(result(units="J m-2 s-1"), spec(RSUT), KINDS).dataset["rsut"].attrs["units"] == (
+        "W m-2"
+    )
+    with pytest.raises(
+        MipwrightError, match=r"\[finish\] rsut: can't convert 'J m-2' .*time division"
+    ):
+        finish(result(units="J m-2"), spec(RSUT), KINDS)
+
+
+def test_input_is_not_changed():
+    """Lesson: steps that changed their input in place hid bugs; finishing must not."""
+    data = result(levels=LEVELS_HPA)
+    before = data.copy(deep=True)
+    finish(data, spec(TA), KINDS)
+    xr.testing.assert_identical(data, before)
+    for name in data.variables:
+        assert data[name].encoding == before[name].encoding, name
+
+
+def test_a_level_the_spec_has_no_axis_for():
+    with pytest.raises(MipwrightError) as err:
+        finish(result(levels=LEVELS_HPA), spec(TAS), KINDS)
+    assert err.value.problems == ("the data has dimension 'level' and the spec no axis for it",)
+
+
+def test_levels_the_data_does_not_have():
+    with pytest.raises(MipwrightError) as err:
+        finish(result(), spec(TA), KINDS)
+    assert err.value.problems == ("the spec needs dimension 'level' and the data has none",)
+
+
+def test_the_result_must_be_one_canonical_variable():
+    data = result()
+    data["y"] = data["x"]
+    data = data.rename(lat="latitude")
+    with pytest.raises(MipwrightError) as err:
+        finish(data, spec(TAS), KINDS)
+    assert err.value.layer == "recipe"
+    assert "one data variable expected, found 2: x, y" in err.value.problems
+
+
+def test_an_unregistered_kind_is_a_spec_error():
+    s = compile_variable(TAS, horizontal="cells", kinds=CLAIMS)
+    with pytest.raises(MipwrightError, match=r"\[spec\] .*no registered kind 'cells'"):
+        finish(result(), s, KINDS)
+
+
+def test_check_finds_dimensions_out_of_order():
+    s = spec(TA)
+    out = finish(result(levels=LEVELS_HPA), s, KINDS).dataset
+    out["ta"] = out["ta"].transpose("lat", "lon", "plev", "time")
+    failed = {r.name: r.messages for r in check(out, s, KINDS) if r.status == "fail"}
+    assert failed == {
+        "variable.dimensions": (
+            "dimensions ['lat', 'lon', 'plev', 'time'] are not in T, Z, Y, X order",
+        )
+    }
+
+
+def test_check_finds_changed_variable_attributes():
+    s = spec(TAS)
+    out = finish(result(), s, KINDS).dataset
+    out["tas"].attrs["cell_methods"] = "time: mean"
+    failed = {r.name: r.messages for r in check(out, s, KINDS) if r.status == "fail"}
+    assert failed == {
+        "variable.attrs": ("cell_methods is 'time: mean', expected 'area: time: mean'",)
+    }
+
+
+def test_check_finds_a_missing_missing_value():
+    """Found by the official checker first (ATTR001); now mipwright's own check catches it."""
+    s = spec(TAS)
+    out = finish(result(), s, KINDS).dataset
+    del out["tas"].encoding["missing_value"]
+    failed = {r.name: r.messages for r in check(out, s, KINDS) if r.status == "fail"}
+    assert failed == {"variable.attrs": ("missing_value None, expected 1e+20",)}
+
+
+# native grid (ADR 0009)
+
+
+def test_tasmax_on_a_native_grid_keeps_its_corners_and_lists_its_coordinates():
+    s = compile_variable(TASMAX, horizontal="unstructured_xy", kinds=CLAIMS)
+    out = finish(native_data(), s, KINDS)
+    tas = out.dataset["tas"]
+    assert tas.dims == ("time", "i")
+    assert tas.encoding["coordinates"] == "height latitude longitude"
+    assert out.dataset["vertices_latitude"].dims == ("i", "vertices")
+    assert {r.status for r in out.results} <= {"pass", "na"}
+
+
+def test_regular_outputs_list_only_their_scalars():
+    assert finish(result(), spec(TAS), KINDS).dataset["tas"].encoding["coordinates"] == "height"
+    assert (
+        finish(result("W m-2"), spec(RSUT), KINDS).dataset["rsut"].encoding["coordinates"] is None
+    )
+
+
+def test_a_support_variable_no_kind_used_is_an_error():
+    ds = result("W m-2")
+    ds["lat_vertices"] = (("lat", "vertex"), np.zeros((3, 4)))
+    with pytest.raises(
+        MipwrightError, match=r"no axis kind \(regular_xy, time\) used lat_vertices"
+    ):
+        finish(ds, spec(RSUT), KINDS)
+
+
+def test_a_layers_bounds_get_no_fill_value():
+    out = finish(result(units="degC"), spec("ocean.thetao.tavg-d300m-hxy-sea.mon.glb"), KINDS)
+    assert out.dataset["depth_bnds"].encoding == {"_FillValue": None, "coordinates": None}
+    assert out.dataset["thetao"].encoding["coordinates"] == "depth"

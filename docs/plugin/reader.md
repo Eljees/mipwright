@@ -1,0 +1,151 @@
+---
+hide:
+  - toc
+---
+
+# 3. The reader
+
+The reader is the only place where model code lives. It opens the model's files and returns
+them in mipwright's **canonical form**: one layout, the same for every model. Recipes,
+finishing and writing only ever see that form, so model names and quirks stop at the reader.
+
+A reader has a `name` and one method:
+
+```python
+def read(self, files, variables, geometry) -> xr.Dataset: ...
+```
+
+`files` are the files for one stretch of time, `variables` are the model variables wanted from
+them (with the facts the description gives), and `geometry` is what the grid provider built
+(empty for grids that are in the files).
+
+## From XIOS names to canonical form
+
+Most of AWI-ESM3's reader is renaming. XIOS has its own names for time, levels and cells, and
+the canonical form gives each a fixed name by its role:
+
+<figure class="mw-figure">
+--8<-- "i6-canonical-form.svg"
+<figcaption>What AWI-ESM3's XIOS reader does, by role. Most rows are renames. A few things are
+dropped, and a few are added from the model description. The full list of canonical names is in
+<code>mipwright/canonical.py</code>.</figcaption>
+</figure>
+
+The rows that aren't plain renames are the interesting ones:
+
+- **Pressure levels.** XIOS marks them `positive: up`, which is wrong for pressure. The reader
+  sets `positive: down` and the `level_kind` from the description.
+- **FESOM's surface files.** These hold only the uppermost layer, on a one-layer `nz_sfc`. The
+  reader drops that dimension, so the field is a surface field with no level. First it checks
+  that the layer's depth is the mesh's top layer.
+- **Time method.** XIOS writes how it sampled each field (`online_operation`). The reader
+  turns that into the canonical `time_method`: `average` is `mean`, `instant` is `point`.
+- **Units.** They come from the file, unless the description fills or corrects them. When the
+  units don't come from the file, `units_source` and `units_note` say where they came from, and
+  the run record keeps that.
+
+## The rules every reader follows
+
+- **Lazy.** Open the files with xarray and keep the data as dask arrays. `read` must not
+  compute. AWI-ESM3's reader makes one chunk per time step, so joining years reads no data.
+- **Never change the opened dataset.** Copy before you set attributes or encodings.
+- **Drop the model's attributes and on-disk encodings.** Keep only the time calendar.
+  mipwright writes the attributes CMIP wants, from the CMIP7 tables.
+- **Units through `mipwright.units.resolve`.** Pass it the file's units and the description's
+  `units` and `units_correction`. It applies the rules from [step 2](model.md) and says where
+  the result came from.
+- **Carry the model facts.** Copy `accumulated` and `mask` from the description onto the data
+  variable, and the file's time method to `time_method`. (A run refuses a variable with a mask
+  for now; set values that aren't valid to missing.)
+- **Coordinates in degrees.** If your model writes radians, convert centres and corners.
+- **End with `canonical.require(ds, "the <name> reader")`.** It lists every way the dataset
+  isn't canonical, all at once.
+
+!!! warning "Merging loses attributes"
+    AWI-ESM3's reader reads each variable on its own, then merges them into one dataset. The
+    merge drops every variable's attributes, so the reader puts them back afterwards. Without
+    that step, units and model facts disappear without an error.
+
+## Grids from mesh files
+
+FESOM's files have its nodes, but not the level bounds, and their cells are open at the coast.
+The `fesom_mesh` grid provider reads the mesh files from the grid's `path` (which the run file gives, in `input.grids`) and returns a
+`Geometry`: centres, corners, levels and their bounds, all with canonical names. The reader then
+takes level bounds and cells from it, and checks that the mesh's levels and centres match the
+file's. A mesh from another setup fails here, with a message that ends "(wrong mesh?)".
+
+The provider also gives the grid's `fields` (`cell_area`, `level_thickness`, ...) for recipes of
+fixed fields.
+
+## Time: where the stamp sits
+
+XIOS makes time easy. It stamps a mean in the middle of its interval and writes the interval's
+bounds, so the reader only renames them. Not every model does that, so find out which instant
+your model stamps a mean at.
+
+!!! note "If your model stamps a mean at the end of its interval"
+    Some models stamp a mean at the end of the interval it covers and write no bounds. The step
+    stamped February 1st is then January. The reader has to rebuild the bounds: take the
+    interval from the stamps (a calendar month, or the constant gap between steps), set bounds
+    `[stamp - interval, stamp]` and put the time in the middle. A single step, or uneven gaps,
+    can't tell the interval. That has to be an error, never a guess.
+
+    To find out which convention a model uses, look at a field with a strong annual cycle whose
+    timing you know, such as incoming solar radiation at the top of the atmosphere. If
+    January's values show up under the February stamp, the stamp is at the end.
+
+!!! note "Instantaneous values"
+    A snapshot is stamped at its instant, so time stays the stamp and there are no bounds. Say
+    `time_method: point` on its stream, unless the file says it. The run checks each input's
+    time method against the output's `cell_methods`, so monthly snapshots can't become a
+    monthly mean.
+
+    Look for bounds in the files all the same. XIOS writes them for snapshots too, with both ends
+    equal to the instant. The reader drops those. Bounds that do span an interval contradict a
+    snapshot, so it keeps them, and the run refuses the input.
+
+## Finding a year's files
+
+By default, the files for a year are the stream's `files` pattern with `{year}` filled in, and
+the variable's name in the files for `{variable}`:
+`oifs/atm_remapped_1m_2t_1850-1850.nc`. That works whenever each file holds one calendar year,
+and it is all AWI-ESM3's means need.
+
+!!! note "If `{year}` can't name a year's files"
+    Some models name their files after a date, and setups differ in what that date is. With a
+    mean stamped at the end of its interval, December of one year is also in the next year's
+    first file, and a snapshot stamped at the end of its step puts January 1st, 00:00 into the
+    file of the year before. Then the reader implements `FileFinder` as well:
+
+    ```python
+    def files(self, variable, directory, year) -> list[Path]: ...
+    ```
+
+    Let the file names narrow down the candidates, and the stamps inside decide. If a file you
+    expect is missing, return it anyway: the run then reports it missing, instead of quietly
+    reading less.
+
+    AWI-ESM3's snapshots are the second case. Its reader looks into the file of the year before
+    and adds it only if it holds snapshots and its last stamp lies in the year asked for. That
+    file is never reported missing: a simulation's first year has none before it. The run cuts
+    the steps it doesn't need.
+
+!!! success "The kit checks"
+    `check_reader` reads every variable for every year you give it and checks:
+
+    | check | what it means |
+    |-------|---------------|
+    | `files_found` | the files for the year exist |
+    | `read` | the reader reads them without an error |
+    | `canonical` | the dataset is canonical, and its layout is the grid's |
+    | `lazy` | `read` loaded no data into memory |
+    | `units` | every unit parses, and units not from the file say why |
+    | `model_facts` | `accumulated` and `mask` reach the data, and the file's calendar and time method are the description's |
+    | `time_order` | time stamps strictly increase |
+    | `time_bounds` | each step lies in its bounds, the intervals join without gaps, and only snapshots go without bounds |
+    | `year_covered` | the data covers the whole year, January 1st to January 1st; without time bounds, no step is missing |
+    | `coordinates` | latitudes, longitudes and corners are in range, and not in radians |
+
+    A reader that misses the December file fails `year_covered` with "ends 1990-12-01, before
+    1991-01-01". The checks read attributes and coordinates only, never data values, so they
+    are cheap even on full-size files.

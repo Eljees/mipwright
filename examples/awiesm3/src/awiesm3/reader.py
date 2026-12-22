@@ -1,0 +1,341 @@
+"""The XIOS reader: AWI-ESM3 output files (OpenIFS and FESOM) to mipwright's canonical form.
+
+What XIOS writes and what this reader does with it:
+
+- time is ``time_counter`` with ``time_counter_bounds(time_counter, axis_nbounds)``: renamed to
+  ``time`` and ``time_bounds(time, bound)``. ``time_centered`` or ``time_instant`` (and their
+  bounds) are dropped, also from the data variables' ``coordinates`` encoding.
+- snapshots (``instant``) have ``time_counter_bounds`` too, both equal to the instant. A snapshot
+  covers no interval, so they are dropped. Bounds with an interval contradict ``instant``: they
+  stay, and the run refuses the input.
+- a snapshot is stamped at the end of its step, so the one at January 1st, 00:00 is the last in
+  the file of the year before: ``files`` finds that file too, and the run cuts the rest of it.
+- pressure levels are ``pressure_levels`` (``pressure_levels_7h``... in the sub-daily files) in Pa
+  marked ``positive: up``, which is wrong for pressure: the level becomes ``level`` with
+  ``positive: down`` and the ``level_kind`` the model description gives.
+- native grid files (``atmos_day_minmax_*``) have ``cell`` with ``lat(cell)``, ``lon(cell)`` and
+  the corners ``bounds_lat``/``bounds_lon`` (``cell``, ``nvertex``): the corners become
+  ``lat_vertices``/``lon_vertices`` (``cell``, ``vertex``).
+- FESOM files (``<VAR>.fesom.<year>.nc``) have ``time`` with ``time_bounds``, nodes ``nod2``
+  with 8 corners (padded by repeating one), and z-levels ``nz`` (mid-points, positive down):
+  ``nod2`` becomes ``cell`` and ``nz`` becomes ``level``. The daily surface files
+  (``<VAR>_sfc.fesom.<year>.nc``) have one layer ``nz_sfc``, the uppermost: it is dropped, so
+  the field has no level (ADR 0018), once its depth is the mesh's top layer's. The files have
+  no level bounds and open cells at the coast: bounds, centres and corners come from the
+  grid's geometry (``fesom_mesh``), whose levels and centres must match the files'.
+- XIOS's ``online_operation`` says how a variable was sampled in time: it becomes the canonical
+  ``time_method`` (``average`` mean, ``instant`` point, ``maximum``, ``minimum``, ``accumulate``
+  sum; ``once``, for fields without time, none). Other XIOS attributes (``interval_*``, its
+  ``cell_methods``) and on-disk encodings (blosc compression, chunk sizes) are dropped: the
+  output gets everything from the spec. Units come from the file, filled from the model
+  description only where missing, or replaced by a reviewed correction (``units_correction``).
+  Units that don't come from the file say where they came from (``units_source``,
+  ``units_note``), and the run record keeps that.
+
+Files are opened lazily and each variable becomes a dask array with one time step per chunk
+(one chunk if it has no time), so joining years reads no data: the writer reads it chunk by
+chunk. Only coordinates (centres, corners, levels, times) are read, for the checks.
+"""
+
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+import xarray as xr
+
+from mipwright import canonical, timemethod
+from mipwright.errors import MipwrightError
+from mipwright.model import Geometry, ModelVariable, by_file_name, year_files
+from mipwright.units import resolve
+
+TIME = "time_counter"
+TIME_BOUNDS = "time_counter_bounds"
+NBOUNDS = "axis_nbounds"
+LEVELS = ("pressure_levels", "pressure_levels_3", "pressure_levels_6", "pressure_levels_7h", "nz")
+SURFACE = "nz_sfc"  # FESOM's daily surface files: the uppermost layer only
+NODES = "nod2"
+VERTEX = "nvertex"
+CORNERS = {"bounds_lat": canonical.VERTICES[0], "bounds_lon": canonical.VERTICES[1]}
+DROP = ("time_centered", "time_centered_bounds", "time_instant", "time_instant_bounds")
+# Level kinds whose direction XIOS gets wrong, and the right one.
+POSITIVE = {"pressure": "down"}
+
+
+def to_canonical(raw: xr.Dataset, variable: ModelVariable) -> xr.Dataset:
+    """One variable of one XIOS dataset (as ``xr.open_dataset`` decodes it) in canonical form."""
+    name, source = variable.name, variable.in_file
+    if source not in raw.data_vars:
+        found = ", ".join(sorted(map(str, raw.data_vars)))
+        what = name if source == name else f"{name} ({source} in the files)"
+        raise MipwrightError("model", f"{what}: not in the file (it has {found})")
+    raw = raw.rename({source: name}) if source != name else raw
+    keep = [name, *(v for v in (TIME_BOUNDS, canonical.TIME_BOUNDS, *CORNERS) if v in raw)]
+    ds = raw[keep].drop_vars([v for v in DROP if v in raw[keep].coords])
+    if SURFACE in ds[name].dims:
+        if ds.sizes[SURFACE] != 1:
+            raise MipwrightError(
+                "model", f"{name}: {ds.sizes[SURFACE]} layers on {SURFACE}, expected one"
+            )
+        ds = ds.squeeze(SURFACE, drop=True)
+    ds = ds.rename(
+        {
+            k: v
+            for k, v in {
+                TIME: canonical.TIME,
+                TIME_BOUNDS: canonical.TIME_BOUNDS,
+                NBOUNDS: canonical.BOUND,
+                **dict.fromkeys(LEVELS, canonical.LEVEL),
+                NODES: canonical.CELL,
+                VERTEX: canonical.VERTEX,
+                **CORNERS,
+            }.items()
+            if k in ds.variables or k in ds.dims
+        }
+    )
+    ds = ds.copy()  # own attrs and encodings: never change the opened file's dataset
+    method = time_method(name, raw[name].attrs.get("online_operation"))
+    if (method or variable.time_method) == "point" and no_interval(ds):
+        ds = ds.drop_vars(canonical.TIME_BOUNDS)
+    for var in ds.variables.values():
+        calendar = var.encoding.get("calendar")
+        var.encoding = {"calendar": calendar} if calendar else {}
+
+    if canonical.LEVEL in ds.dims:
+        if variable.level_kind is None:
+            raise MipwrightError(
+                "model", f"{name}: has levels; the model description gives no level_kind"
+            )
+        level = ds[canonical.LEVEL]
+        ds = ds.assign_coords({canonical.LEVEL: level.copy(data=level.values.astype("float64"))})
+        ds[canonical.LEVEL].attrs = {
+            "units": level.attrs.get("units", ""),
+            "positive": POSITIVE.get(variable.level_kind, level.attrs.get("positive", "")),
+            "level_kind": variable.level_kind,
+        }
+
+    units = resolve(name, raw[name].attrs.get("units"), variable.units, variable.units_correction)
+    attrs = {"units": units.units}
+    if units.source != "file":
+        attrs |= {"units_source": units.source, "units_note": units.note}
+    if variable.accumulated:
+        attrs[canonical.ACCUMULATED] = variable.accumulated
+    if variable.mask:
+        attrs["mask"] = variable.mask
+    if method:
+        attrs[timemethod.ATTR] = method
+    ds[name].attrs = attrs
+    for coord in (canonical.LAT, canonical.LON, canonical.TIME, *canonical.VERTICES):
+        if coord in ds.variables:
+            ds[coord].attrs = {}
+    return ds
+
+
+def no_interval(ds: xr.Dataset) -> bool:
+    """Whether every time bound is the time stamp itself, as XIOS writes them for snapshots."""
+    if canonical.TIME_BOUNDS not in ds:
+        return False
+    return bool((ds[canonical.TIME_BOUNDS] == ds[canonical.TIME]).all())
+
+
+def ends_with_snapshot_of(path: Path, variable: ModelVariable, year: int) -> bool:
+    """Whether ``path`` holds snapshots of ``variable``, the last one stamped in ``year``."""
+    with opened(path) as raw:
+        if variable.in_file not in raw.data_vars or TIME not in raw[variable.in_file].dims:
+            return False
+        operation = raw[variable.in_file].attrs.get("online_operation")
+        method = time_method(variable.name, operation) or variable.time_method
+        if method != "point" or not raw.sizes[TIME]:
+            return False
+        return int(raw[TIME][-1].dt.year) == year
+
+
+OPERATIONS = {
+    "average": "mean",
+    "instant": "point",
+    "maximum": "maximum",
+    "minimum": "minimum",
+    "accumulate": "sum",
+    "once": None,
+}
+"""XIOS ``online_operation`` to the CF time method (``once``: a field without time)."""
+
+
+def time_method(name: str, operation: str | None) -> str | None:
+    """The time method XIOS's ``online_operation`` says, None when it says none.
+
+    >>> time_method("tasmax", "maximum"), time_method("2t", "average"), time_method("x", None)
+    ('maximum', 'mean', None)
+    """
+    if operation is None:
+        return None
+    if operation not in OPERATIONS:
+        raise MipwrightError(
+            "model",
+            f"{name}: XIOS online_operation {operation!r} is not one this reader knows "
+            f"({', '.join(OPERATIONS)})",
+        )
+    return OPERATIONS[operation]
+
+
+def lazy(ds: xr.Dataset, name: str) -> xr.Dataset:
+    """``ds`` with its data variable as a dask array, one time step per chunk."""
+    chunks = {canonical.TIME: 1} if canonical.TIME in ds[name].dims else {}
+    return ds.assign({name: ds[name].chunk(chunks or -1)})
+
+
+def coordinates(ds: xr.Dataset) -> str:
+    """Sizes and, with a time axis, its first and last stamp, for an error."""
+    said = ", ".join(f"{d}={n}" for d, n in ds.sizes.items() if d != canonical.BOUND)
+    if not ds.sizes.get(canonical.TIME):
+        return said
+    first, last = (str(ds[canonical.TIME].values[i])[:16] for i in (0, -1))
+    return f"{said}; {first} to {last}"
+
+
+def surface_is_top_layer(raw: xr.Dataset, geometry: xr.Dataset, path: Path) -> None:
+    """A surface file's one layer (``nz_sfc``) must be the mesh's uppermost."""
+    if SURFACE not in raw.variables or canonical.LEVEL not in geometry:
+        return
+    have = float(np.abs(raw[SURFACE].values).ravel()[0])
+    top = float(np.abs(geometry[canonical.LEVEL].values).min())
+    if abs(have - top) > 1e-3:
+        raise MipwrightError(
+            "model",
+            f"{path.name}: its surface layer is at {have} m, the mesh's top mid-point at {top} m "
+            "(wrong mesh?)",
+        )
+
+
+def with_level_bounds(ds: xr.Dataset, geometry: xr.Dataset) -> xr.Dataset:
+    """``ds`` with the geometry's levels and ``level_bounds``, if it has bounds. The geometry's
+    levels must be the files' levels; the files have them as float32, so the mesh's replace them."""
+    if canonical.LEVEL_BOUNDS not in geometry:
+        return ds
+    have = np.asarray(ds[canonical.LEVEL].values)
+    want = np.asarray(geometry[canonical.LEVEL].values)
+    if have.shape != want.shape or not np.allclose(have, want, rtol=0, atol=1e-3):
+        raise MipwrightError(
+            "model",
+            f"the files' {have.size} levels are not the mesh's {want.size} mid-points "
+            "(wrong mesh?)",
+            (f"files: {have.tolist()}", f"mesh: {want.tolist()}"),
+        )
+    bounds = geometry[canonical.LEVEL_BOUNDS].variable.copy(deep=False)
+    level = ds[canonical.LEVEL].copy(data=want.astype("float64"))
+    return ds.assign_coords({canonical.LEVEL: level}).assign({canonical.LEVEL_BOUNDS: bounds})
+
+
+CENTRE_TOLERANCE = 0.01  # degrees: XIOS's float32 centres vs the mesh's doubles (CORE3: 0.006)
+
+
+def with_cells(ds: xr.Dataset, geometry: xr.Dataset) -> xr.Dataset:
+    """``ds`` with the geometry's centres and corners in place of the file's. The centres must
+    agree within ``CENTRE_TOLERANCE``."""
+    if canonical.CELL not in ds.dims or ds.sizes[canonical.CELL] != geometry.sizes[canonical.CELL]:
+        raise MipwrightError(
+            "model",
+            f"the files have {ds.sizes.get(canonical.CELL)} cells, the mesh "
+            f"{geometry.sizes[canonical.CELL]} (wrong mesh?)",
+        )
+    dlat = np.abs(ds[canonical.LAT].values - geometry[canonical.LAT].values)
+    dlon = np.abs((ds[canonical.LON].values - geometry[canonical.LON].values + 180) % 360 - 180)
+    off = int(np.count_nonzero((dlat > CENTRE_TOLERANCE) | (dlon > CENTRE_TOLERANCE)))
+    if off:
+        raise MipwrightError(
+            "model",
+            f"{off} cell centre(s) in the files differ from the mesh's by more than "
+            f"{CENTRE_TOLERANCE} degrees (wrong mesh?)",
+        )
+    names = [canonical.LAT, canonical.LON, *canonical.VERTICES]
+    out = ds.drop_vars([n for n in names if n in ds.variables])
+    return out.assign_coords({n: geometry[n].variable for n in names})
+
+
+def opened(path: Path) -> xr.Dataset:
+    """The file's dataset, lazy; a file that can't be read is named."""
+    try:
+        return xr.open_dataset(path, decode_timedelta=False)
+    except (OSError, ValueError) as err:  # xarray says ValueError when no backend knows the file
+        raise MipwrightError("model", f"can't read {path}: {err}") from err
+
+
+def joined_in_time(name: str, found: Sequence[tuple[Path, xr.Dataset]]) -> xr.Dataset:
+    """One variable's pieces from its files, in time order. A field without time (XIOS ``once``)
+    is the same in every file: the first is taken."""
+    timed = [canonical.TIME in ds[name].dims for _, ds in found]
+    if not any(timed):
+        return found[0][1]
+    try:
+        if not all(timed):
+            raise ValueError("some have no time")
+        return xr.concat(
+            [ds for _, ds in found],
+            dim=canonical.TIME,
+            data_vars="minimal",
+            coords="minimal",
+            compat="override",
+            join="exact",
+        ).sortby(canonical.TIME)
+    except ValueError as err:  # xarray's AlignmentError is one
+        raise MipwrightError(
+            "model",
+            f"{name}: its files don't fit together ({str(err).splitlines()[0]})",
+            tuple(f"{path.name}: {coordinates(ds)}" for path, ds in found),
+        ) from err
+
+
+class XiosReader:
+    """Registered as ``xios`` under ``mipwright.readers``."""
+
+    name = "xios"
+
+    def files(self, variable: ModelVariable, directory: Path, year: int) -> list[Path]:
+        """The year's file and, for snapshots, the file before it if that one ends with the
+        snapshot of January 1st, 00:00 (``FileFinder``). A simulation's first year has none
+        before it; the run says that its first snapshot may be missing (``assumed_start``)."""
+        before = [
+            f
+            for f in year_files(variable, directory, year - 1)
+            if f.is_file() and ends_with_snapshot_of(f, variable, year)
+        ]
+        return [*before, *year_files(variable, directory, year)]
+
+    def read(
+        self, files: Sequence[Path], variables: Sequence[ModelVariable], geometry: Geometry | None
+    ) -> xr.Dataset:
+        """The variables from their files (in file name order), merged, in canonical form."""
+        pieces: dict[str, list[tuple[Path, xr.Dataset]]] = {v.name: [] for v in variables}
+        by_source = by_file_name(variables)
+        for path in sorted(files):
+            raw = opened(path)
+            if geometry is not None:
+                surface_is_top_layer(raw, geometry.coords, path)
+            for source in sorted(set(map(str, raw.data_vars)) & by_source.keys()):
+                name = by_source[source].name
+                pieces[name].append((path, lazy(to_canonical(raw, by_source[source]), name)))
+        empty = sorted(name for name, found in pieces.items() if not found)
+        if empty:
+            raise MipwrightError("model", f"no file has {', '.join(empty)}")
+        joined = [joined_in_time(name, found) for name, found in sorted(pieces.items())]
+        attrs = {name: dict(ds[name].attrs) for ds in joined for name in ds.variables}
+        try:
+            merged = xr.merge(joined, join="exact", compat="no_conflicts", combine_attrs="drop")
+        except xr.AlignmentError as err:
+            raise MipwrightError(
+                "model",
+                "the variables' files don't have the same coordinates",
+                tuple(
+                    f"{name}: {coordinates(ds)}"
+                    for name, ds in zip(sorted(pieces), joined, strict=True)
+                ),
+            ) from err
+        for name, a in attrs.items():  # merge drops every variable's attributes
+            merged[name].attrs = a
+        if geometry is not None and canonical.LEVEL in merged.dims:
+            merged = with_level_bounds(merged, geometry.coords)
+        if geometry is not None and canonical.VERTICES[0] in geometry.coords:
+            merged = with_cells(merged, geometry.coords)
+        return canonical.require(merged, "the xios reader")
+
+
+READER = XiosReader()

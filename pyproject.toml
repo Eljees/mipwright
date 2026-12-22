@@ -1,0 +1,90 @@
+[project]
+name = "mipwright"
+version = "0.0.1"
+description = "mipwright: CMORization where models plug in as data and every output is checked against the CMIP spec"
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE", "src/mipwright/spec/data/LICENSE"]
+dependencies = [
+    "dask>=2026.11.0",
+    "esgvoc==7.4.0",
+    "netcdf4>=1.7.5.1.post1",
+    "numpy>=2.5",
+    "pint>=0.26.2",
+    "pyyaml>=6",
+    "requests>=2.34.2",
+    "xarray>=2026.12",
+]
+
+[dependency-groups]
+dev = [
+    "awiesm3",  # the example model package: its tests run with the core's
+    "cc-plugin-wcrp>=2.4.0",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2",
+    "ruff>=0.17",
+    "ty>=1.5",
+]
+docs = [
+    "zensical>=0.1.7",
+]
+
+[project.scripts]
+mipwright = "mipwright.cli:main"
+
+[project.entry-points."mipwright.grids"]
+in_file = "mipwright.model:IN_FILE"
+
+[project.entry-points."mipwright.operations"]
+deaccumulate = "mipwright.recipe.operations:DEACCUMULATE"
+scale = "mipwright.recipe.operations:SCALE"
+time_mean = "mipwright.recipe.operations:TIME_MEAN"
+surface_layer = "mipwright.recipe.operations:SURFACE_LAYER"
+above_surface = "mipwright.recipe.operations:ABOVE_SURFACE"
+wind_speed = "mipwright.recipe.air:WIND_SPEED"
+relative_humidity = "mipwright.recipe.air:RELATIVE_HUMIDITY"
+specific_humidity = "mipwright.recipe.air:SPECIFIC_HUMIDITY"
+
+[project.entry-points."mipwright.kinds"]
+depth = "mipwright.kinds.depth:KIND"
+pressure = "mipwright.kinds.pressure:KIND"
+regular_xy = "mipwright.kinds.regular_xy:KIND"
+scalar = "mipwright.kinds.scalar:KIND"
+time = "mipwright.kinds.time:KIND"
+unstructured_xy = "mipwright.kinds.unstructured_xy:KIND"
+
+[tool.uv.workspace]
+members = ["examples/awiesm3"]
+
+[tool.uv.sources]
+awiesm3 = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = [
+    "tests",
+    "src",
+    "examples/awiesm3/tests",
+    "examples/awiesm3/src",
+]
+pythonpath = ["tests", "examples/awiesm3/tests"]
+addopts = ["--strict-markers", "--import-mode=importlib", "--doctest-modules"]
+doctest_optionflags = ["ELLIPSIS"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# Scientific text uses ×, ≈, ° and the like on purpose.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ty.environment]
+python-version = "3.14"
+extra-paths = ["tests", "examples/awiesm3/tests"]

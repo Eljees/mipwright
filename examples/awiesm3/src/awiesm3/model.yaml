@@ -1,0 +1,311 @@
+# AWI-ESM3 LR output (esm-hist runs). OpenIFS (outdata/oifs): most of it remapped by XIOS to a
+# regular 192 x 400 grid, the daily extremes on the native grid. FESOM2 + REcoM (outdata/fesom):
+# on the CORE3 mesh. File patterns are relative to the run's outdata.
+# Facts written once, where they are true (ADR 0020): a stream is a set of files (grid, pattern,
+# frequency, accumulation); a variable is a quantity (units fixes, levels, the streams it is in).
+name: awiesm3-lr
+calendar: gregorian
+reader: xios
+grids:
+  oifs_remapped:
+    provider: in_file
+    layout: regular
+    label: g271
+    description: OpenIFS TCO95 interpolated by XIOS to 400 longitude x 192 latitude points
+  oifs_native:  # atmos_day_minmax_*: XIOS writes the cells with their 4 corners
+    provider: in_file
+    layout: unstructured
+    label: g235
+    description: OpenIFS TCO95 native reduced Gaussian grid (40320 cells)
+  core3:  # FESOM2 output (REcoM): nodes with corners in the files, level bounds from the mesh.
+    # Where the mesh is differs by machine: the run file says it (input.grids).
+    provider: fesom_mesh
+    layout: unstructured
+    label: g236
+    levels: {olevel: depth_coord}
+    fields: [cell_area, level_area, level_thickness, cell_thickness]  # from the mesh, for fixed fields
+    description: FESOM2 CORE3 unstructured mesh (220509 nodes, 47 z-levels)
+streams:
+  # OpenIFS monthly means remapped by XIOS, one file per variable and year.
+  oifs_1m:
+    grid: oifs_remapped
+    files: oifs/atm_remapped_1m_{variable}_{year}-{year}.nc
+    frequency: mon
+  oifs_1m_accumulated:  # the same files, for fields summed over each model step
+    grid: oifs_remapped
+    files: oifs/atm_remapped_1m_{variable}_{year}-{year}.nc
+    frequency: mon
+    accumulated: 1h  # LR runs TSTEP=3600 and accumulates over each step
+  oifs_1m_pl:  # on pressure levels
+    grid: oifs_remapped
+    files: oifs/atm_remapped_1m_pl_{variable}_{year}-{year}.nc
+    frequency: mon
+  oifs_day_minmax:  # daily extremes of the hourly values (XIOS online_operation maximum/minimum)
+    grid: oifs_native
+    files: oifs/atmos_day_minmax_{variable}_{year}-{year}.nc
+    frequency: day
+  # OpenIFS every 1, 3 and 6 hours, on the native grid. "pt" files are snapshots (XIOS instant),
+  # the others means (average); the files say which. The model's time step is 1 hour, so an hourly
+  # mean is a single step: for wind, pressure and temperature the same values as the snapshot at
+  # the end of the hour (checked in the 1850 files, 2026-12-22).
+  oifs_1h:  # surface, hourly means
+    grid: oifs_native
+    files: oifs/atmos_1h_sfc_{variable}_{year}-{year}.nc
+    frequency: 1hr
+  oifs_1h_own:  # hourly means, each variable in a file group of its own name (pr, ts)
+    grid: oifs_native
+    files: oifs/atmos_1h_{variable}_{variable}_{year}-{year}.nc
+    frequency: 1hr
+  oifs_1h_gust:  # hourly maximum of the wind gust
+    grid: oifs_native
+    files: oifs/atmos_1h_gust_{variable}_{year}-{year}.nc
+    frequency: 1hr
+  oifs_1h_pt:  # surface and 100 m wind, hourly snapshots
+    grid: oifs_native
+    files: oifs/atmos_1h_pt_{variable}_{year}-{year}.nc
+    frequency: 1hr
+  oifs_3h_own:  # 3-hourly means (prsn)
+    grid: oifs_native
+    files: oifs/atmos_3h_{variable}_{variable}_{year}-{year}.nc
+    frequency: 3hr
+  oifs_3h_pt:  # surface, 3-hourly snapshots
+    grid: oifs_native
+    files: oifs/atmos_3h_pt_{variable}_{year}-{year}.nc
+    frequency: 3hr
+  oifs_3h_pl6:  # snapshots on CMIP7's plev6. Values below the ground are extrapolated, not
+    grid: oifs_native  # missing, in every pressure level file: recipes use above_surface
+    files: oifs/atmos_3h_pl6_{variable}_{year}-{year}.nc
+    frequency: 3hr
+  oifs_6h_pt:  # surface, 6-hourly snapshots
+    grid: oifs_native
+    files: oifs/atmos_6h_pt_{variable}_{year}-{year}.nc
+    frequency: 6hr
+  oifs_6h_pl3:  # snapshots on plev3
+    grid: oifs_native
+    files: oifs/atmos_6h_pl3_{variable}_{year}-{year}.nc
+    frequency: 6hr
+  oifs_6h_pl7h:  # snapshots on plev7h
+    grid: oifs_native
+    files: oifs/atmos_6h_pl7h_{variable}_{year}-{year}.nc
+    frequency: 6hr
+  # FESOM2 + REcoM, one file per variable and year. Below-bottom and cavity cells are already
+  # missing in the files (checked against the mesh, 2026-12-20).
+  fesom_mon:  # monthly means
+    grid: core3
+    files: fesom/{variable}.fesom.{year}.nc
+    frequency: mon
+  fesom_day:  # REcoM daily means on the full levels (XIOS average, interval_write 1 d)
+    grid: core3
+    files: fesom/{variable}_day.fesom.{year}.nc
+    frequency: day
+  fesom_day_sfc:  # REcoM daily means of the uppermost layer only (nz_sfc, dropped by the reader)
+    grid: core3
+    files: fesom/{variable}_sfc.fesom.{year}.nc
+    frequency: day
+  fesom_ice_day:  # FESOM sea ice, daily means (XIOS average, interval_write 1 d)
+    grid: core3
+    files: fesom/{variable}.fesom.{year}.nc
+    frequency: day
+variables:
+  2t:
+    streams: [oifs_1m, oifs_1h, oifs_3h_pt]
+  2d:  # 2 m dew point, over water at every temperature (IFS documentation Cy48r1, part IV, 3.9.2):
+    streams: [oifs_1h, oifs_1h_pt, oifs_3h_pt]  # no value above 2t in January, July 1850
+  tisr:
+    streams: [oifs_1m_accumulated]
+  tsr:
+    streams: [oifs_1m_accumulated]
+  t:
+    streams: [oifs_1m_pl, oifs_6h_pl3]
+    level_kind: pressure
+  u:  # the wind is ua, va in the plev6 and plev7h files, u, v in the plev3 ones
+    streams: [oifs_6h_pl3]
+    level_kind: pressure
+  v:
+    streams: [oifs_6h_pl3]
+    level_kind: pressure
+  ta:
+    streams: [oifs_3h_pl6, oifs_6h_pl7h]
+    level_kind: pressure
+  ua:
+    streams: [oifs_3h_pl6, oifs_6h_pl7h]
+    level_kind: pressure
+  va:
+    streams: [oifs_3h_pl6, oifs_6h_pl7h]
+    level_kind: pressure
+  hus:
+    streams: [oifs_3h_pl6, oifs_6h_pl7h]
+    units: "1"  # the file's kg*kg-1 is a plain fraction: values 0 to 0.03 in 1850
+    level_kind: pressure
+  wap:
+    streams: [oifs_3h_pl6]
+    level_kind: pressure
+  zg:
+    streams: [oifs_6h_pl7h]
+    level_kind: pressure
+  tasmax:  # daily maximum of the hourly 2 m temperature
+    streams: [oifs_day_minmax]
+  tasmin:
+    streams: [oifs_day_minmax]
+  sfcWindmax:  # daily maximum of the hourly 10 m wind speed. The file's standard_name says
+    streams: [oifs_day_minmax]  # eastward_wind, its values are the speed (1850, 1851 checked)
+  ts:
+    streams: [oifs_1h_own, oifs_3h_pt, oifs_6h_pt]
+  sp:  # surface pressure
+    streams: [oifs_1m, oifs_1h, oifs_1h_pt, oifs_3h_pt, oifs_6h_pt]
+  msl:  # mean sea level pressure
+    streams: [oifs_1h_pt, oifs_6h_pt]
+  10u:
+    streams: [oifs_1h, oifs_1h_pt, oifs_3h_pt]
+  10v:
+    streams: [oifs_1h, oifs_1h_pt, oifs_3h_pt]
+  100u:
+    streams: [oifs_1h_pt]
+  100v:
+    streams: [oifs_1h_pt]
+  wsg10:  # wind gust at 10 m
+    streams: [oifs_1h_gust]
+  blh:  # boundary layer height
+    streams: [oifs_1h, oifs_3h_pt]
+  pr:
+    streams: [oifs_1h_own]
+  prsn:
+    streams: [oifs_3h_own]
+  clt:
+    streams: [oifs_1h]
+  # Fluxes with CMIP's names and signs: hfls, hfss, rlus, rsus are positive up, rlds, rsds
+  # positive down (global means of 1850 checked, 2026-12-22).
+  hfls:
+    streams: [oifs_1h]
+  hfss:
+    streams: [oifs_1h]
+  rlds:
+    streams: [oifs_1h]
+  rlus:
+    streams: [oifs_1h]
+  rsds:
+    streams: [oifs_1h]
+  rsus:
+    streams: [oifs_1h]
+  CO2f:  # CO2 flux into the surface water (positive into the ocean)
+    streams: [fesom_mon]
+    units_correction: &carbon_mmol_m2_d
+      found: mmolC/m2/d
+      units: mmol m-2 d-1
+      reason: REcoM writes the element into the unit (mmolC is mmol of carbon); CF units can't name it
+  NPPn:  # net primary production, small phytoplankton, vertically integrated
+    streams: [fesom_mon, fesom_day]
+    units_correction: *carbon_mmol_m2_d
+  NPPd:  # net primary production, diatoms, vertically integrated
+    streams: [fesom_mon, fesom_day]
+    units_correction: *carbon_mmol_m2_d
+  NNAn:  # net nitrogen assimilation, small phytoplankton, vertically integrated
+    streams: [fesom_mon]
+    units_correction: &nitrogen_mmol_m2_d
+      found: mmolN/m2/d
+      units: mmol m-2 d-1
+      reason: REcoM writes the element into the unit (mmolN is mmol of nitrogen); CF units can't name it
+  NNAd:  # net nitrogen assimilation, diatoms, vertically integrated
+    streams: [fesom_mon]
+    units_correction: *nitrogen_mmol_m2_d
+  DIC:  # dissolved inorganic carbon
+    streams: [fesom_mon]
+    level_kind: depth
+    units_correction: &brackets_mmol_m3
+      found: "[mmol/m3]"
+      units: mmol m-3
+      reason: REcoM writes units in brackets, which is not CF
+  PhyC:  # carbon in small phytoplankton
+    streams: [fesom_mon, fesom_day_sfc]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  DiaC:  # carbon in diatoms
+    streams: [fesom_mon, fesom_day_sfc]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  PhyChl:  # chlorophyll in small phytoplankton
+    streams: [fesom_mon, fesom_day_sfc]
+    level_kind: depth
+    units_correction: &brackets_mg_m3
+      found: "[mg/m3]"
+      units: mg m-3
+      reason: REcoM writes units in brackets, which is not CF
+  DiaChl:  # chlorophyll in diatoms
+    streams: [fesom_mon, fesom_day_sfc]
+    level_kind: depth
+    units_correction: *brackets_mg_m3
+  DFe:  # dissolved iron
+    streams: [fesom_mon]
+    level_kind: depth
+    units_correction:
+      found: "[mmol/m3]"
+      units: umol m-3
+      reason: >-
+        REcoM keeps iron in umol/m3 but writes [mmol/m3] (AWI's rules/recom.yaml; their published dfe
+        is DFe x 1e-6 mol m-3, checked 2026-12-20)
+  NPPn3D:  # net primary production, small phytoplankton, per layer
+    streams: [fesom_mon]
+    level_kind: depth
+    units_correction:
+      found: mmolC/m2/d
+      units: mmol m-3 d-1
+      reason: >-
+        a 3D rate per volume written with the per-area units of the integrated NPPn (AWI's
+        rules/recom.yaml; their published pp is NPPn3D + NPPd3D read as mmol m-3 d-1, checked 2026-12-20)
+  NPPd3D:  # net primary production, diatoms, per layer
+    streams: [fesom_mon]
+    level_kind: depth
+    units_correction:
+      found: mmolC/m2/d
+      units: mmol m-3 d-1
+      reason: >-
+        a 3D rate per volume written with the per-area units of the integrated NPPd (AWI's
+        rules/recom.yaml; their published pp is NPPn3D + NPPd3D read as mmol m-3 d-1, checked 2026-12-20)
+  DOC:  # dissolved organic carbon
+    streams: [fesom_day]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  DetC:  # carbon in detritus
+    streams: [fesom_day]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  idetz2c:  # carbon in the second detritus class
+    streams: [fesom_day]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  HetC:  # carbon in heterotrophs (mesozooplankton, AWI's rules)
+    streams: [fesom_day]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  Zoo2C:  # carbon in the second zooplankton
+    streams: [fesom_day]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  Zoo3C:  # carbon in the third zooplankton (microzooplankton, AWI's rules)
+    streams: [fesom_day]
+    level_kind: depth
+    units_correction: *brackets_mmol_m3
+  O2:  # dissolved oxygen
+    streams: [fesom_day_sfc]
+    units_correction: *brackets_mmol_m3
+  CO3:  # carbonate ion
+    streams: [fesom_day_sfc]
+    units_correction:
+      found: "[mol/m3]"
+      units: mol m-3
+      reason: REcoM writes units in brackets, which is not CF (already mol, as AWI's rules read it)
+  pH:  # pH on the total scale (MOCSY)
+    streams: [fesom_day_sfc]
+    units_correction:
+      found: total_scale
+      units: "1"
+      reason: the file names the pH scale (total) in place of units; pH is dimensionless
+  hnode:  # layer thickness at the nodes (missing below the sea floor and in cavities)
+    streams: [fesom_mon]
+    level_kind: depth
+  a_ice:  # sea-ice area fraction
+    streams: [fesom_ice_day]
+    units: "1"  # the file's '1' is a plain fraction: values 0 to 1.0 in 1850 (AWI: expected_units '1')
+    missing_means:
+      value: 0
+      reason: FESOM writes a_ice only where there is ice, so a missing value is ice-free water (about 70% of the nodes each day in 1850; AWI's own CMIP7 rules set it to 0, lr_ice_free_zero)

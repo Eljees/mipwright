@@ -1,0 +1,93 @@
+# Model description
+
+A YAML file in the model's package, usually `model.yaml`. A small but complete one:
+
+```yaml
+name: mymodel
+calendar: noleap
+reader: mymodel
+grids:
+  ocean:
+    provider: in_file
+    layout: unstructured
+    label: g236
+streams:
+  ocean_mon:
+    grid: ocean
+    files: ocean/{variable}_{year}.nc
+    frequency: mon
+variables:
+  sst:
+    streams: [ocean_mon]
+```
+
+Loading it lists every problem at once. An unknown key is an error, and so is a known one in the
+wrong place. Explained in [Describing the model](../plugin/model.md).
+
+## Top level
+
+| Key | Required | Value |
+|---|---|---|
+| `name` | yes | The model's name, used in messages. Run files use the name of the entry point, so keep the two the same. |
+| `calendar` | yes | The model's calendar, by its CF name. A run is refused when the model's files say another one. Synonyms agree (`gregorian` and `standard`, `365_day` and `noleap`), and so do `standard` and `proleptic_gregorian` for dates from 1582-10-15 on. |
+| `reader` | yes | The registered name of the reader. |
+| `grids` | no | Grids by name: [below](#grids). |
+| `streams` | no | Streams by name: [below](#streams). |
+| `variables` | no | Variables by name: [below](#variables). |
+
+## `grids`
+
+| Key | Required | Value |
+|---|---|---|
+| `provider` | yes | What builds the grid. `in_file` means the coordinates are in the model's files. Others are registered under `mipwright.grids`. |
+| `layout` | yes | `regular` (latitude and longitude axes) or `unstructured` (a list of cells). |
+| `label` | yes | The grid's registered CMIP7 label, like `g236`. |
+| `path` | no | Where the provider finds its files, such as a mesh directory. Leave it out when that differs by machine: the run file's [`input.grids`](run-file.md#input) says it. |
+| `description` | no | A sentence for the files' `grid` attribute. |
+| `levels` | no | What a generic CMIP7 level is on this grid, like `{olevel: depth_coord}`. |
+| `fields` | no | A list of what the provider gives besides coordinates, like `cell_area`. Recipes use them like variables. |
+
+A field's name must be unique: not on two grids, and not also a variable.
+
+## `streams`
+
+A stream is a set of files.
+
+| Key | Required | Value |
+|---|---|---|
+| `grid` | yes | One of `grids`. |
+| `files` | yes | The file pattern, relative to the run's `input.directory`. `{variable}` is the variable's name in the files, `{year}` the year. |
+| `frequency` | yes | `1hr`, `3hr`, `6hr`, `day`, `mon` or `yr`. Checked against the time steps read. |
+| `time_method` | no | `mean`, `point`, `maximum`, `minimum` or `sum`, when the files don't say. If neither says, `mean` is assumed and noted. If the two differ, that is an error. |
+| `accumulated` | no | The period a field is summed over: `1h`, `30min`, `3600s` or `1d`. |
+
+## `variables`
+
+The key is the name recipes use.
+
+| Key | Required | Value |
+|---|---|---|
+| `streams` | yes | A list of the streams the variable is in, at least one. |
+| `variable` | no | Its name in the files. Default: the key. |
+| `units` | no | Its units, when a file has none, or the scale when a file says only `1`. If a file has other units, that is an error. |
+| `units_correction` | no | Its units when the file is wrong: [below](#units_correction). |
+| `mask` | no | Where values are valid, like `sea`. The reader must then give a `mask_sea`. Masks are not applied yet, so an output that needs the variable is refused. |
+| `missing_means` | no | What a missing value stands for: [below](#missing_means). |
+| `level_kind` | if it has levels | `pressure`, `depth`, `height` or `model`. |
+
+Two variables in one stream can't have the same name in the files.
+
+### `units_correction`
+
+| Key | Required | Value |
+|---|---|---|
+| `found` | yes | Exactly what the file says. If a file says something else, reading stops. |
+| `units` | yes | The right units. |
+| `reason` | yes | How you know. It goes into the run record. |
+
+### `missing_means`
+
+| Key | Required | Value |
+|---|---|---|
+| `value` | yes | The number to fill in. |
+| `reason` | yes | How you know. It goes into the run record. |

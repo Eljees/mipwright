@@ -1,0 +1,137 @@
+# One recipe per CMIP7 output (branded name): only the science. Units, names, bounds and
+# attributes follow from the inputs and the CMOR tables.
+atmos.tas.tavg-h2m-hxy-u.mon.glb: "`2t`"
+atmos.rsut.tavg-u-hxy-u.mon.glb: deaccumulate(tisr - tsr)
+# The monthly mean of t holds values extrapolated below the ground; the monthly mean surface
+# pressure takes out most of them, not all: approximate (ADR 0025).
+atmos.ta.tavg-p19-hxy-air.mon.glb: above_surface(t, sp)
+atmos.tas.tmax-h2m-hxy-u.day.glb: tasmax
+atmos.tas.tmin-h2m-hxy-u.day.glb: tasmin
+atmos.sfcWind.tmax-h10m-hxy-u.day.glb: sfcWindmax
+# Every 1, 3 and 6 hours, on the native grid. Where AWI's own rules have the output, the input is
+# the same. Snapshots (tpt) come from snapshot files at their own frequency; means (tavg) from the
+# hourly means, averaged by time_mean where the output is 3- or 6-hourly.
+atmos.tas.tavg-h2m-hxy-u.1hr.glb: "`2t`"
+atmos.ts.tavg-u-hxy-u.1hr.glb: ts
+# Pressure is written every hour as a mean and as a snapshot, so the recipe names the stream.
+atmos.ps.tavg-u-hxy-u.1hr.glb: "`sp@oifs_1h`"
+atmos.ps.tpt-u-hxy-u.1hr.glb: "`sp@oifs_1h_pt`"
+atmos.psl.tpt-u-hxy-u.1hr.glb: msl
+atmos.uas.tpt-h10m-hxy-u.1hr.glb: "`10u@oifs_1h_pt`"
+atmos.vas.tpt-h10m-hxy-u.1hr.glb: "`10v@oifs_1h_pt`"
+atmos.ua.tpt-h100m-hxy-u.1hr.glb: "`100u`"
+atmos.va.tpt-h100m-hxy-u.1hr.glb: "`100v`"
+atmos.wsg.tmax-h10m-hxy-u.1hr.glb: wsg10
+atmos.bldep.tavg-u-hxy-u.1hr.glb: blh
+atmos.pr.tavg-u-hxy-u.1hr.glb: pr
+atmos.clt.tavg-u-hxy-u.1hr.30S-90S: clt
+atmos.hfls.tavg-u-hxy-u.1hr.glb: hfls
+atmos.hfss.tavg-u-hxy-u.1hr.glb: hfss
+atmos.rlds.tavg-u-hxy-u.1hr.glb: rlds
+atmos.rlus.tavg-u-hxy-u.1hr.glb: rlus
+atmos.rsds.tavg-u-hxy-u.1hr.glb: rsds
+atmos.rsus.tavg-u-hxy-u.1hr.glb: rsus
+atmos.tas.tpt-h2m-hxy-u.3hr.glb: "`2t`"
+atmos.ts.tpt-u-hxy-u.3hr.glb: ts
+atmos.ps.tpt-u-hxy-u.3hr.glb: sp
+atmos.uas.tpt-h10m-hxy-u.3hr.glb: "`10u`"
+atmos.vas.tpt-h10m-hxy-u.3hr.glb: "`10v`"
+atmos.bldep.tpt-u-hxy-u.3hr.glb: blh
+# OpenIFS extrapolates below the ground on pressure levels; CMIP7 asks for values where
+# there is air. The surface pressure is a snapshot of the same times and cells (ADR 0025).
+atmos.ta.tpt-p6-hxy-air.3hr.glb: above_surface(ta, sp)
+atmos.ua.tpt-p6-hxy-air.3hr.glb: above_surface(ua, sp)
+atmos.va.tpt-p6-hxy-air.3hr.glb: above_surface(va, sp)
+atmos.hus.tpt-p6-hxy-air.3hr.glb: above_surface(hus, sp)
+atmos.wap.tpt-p6-hxy-air.3hr.glb: above_surface(wap, sp)
+atmos.prsn.tavg-u-hxy-u.3hr.glb: prsn
+atmos.pr.tavg-u-hxy-u.3hr.glb: time_mean(pr)
+atmos.clt.tavg-u-hxy-u.3hr.glb: time_mean(clt)
+atmos.hfls.tavg-u-hxy-u.3hr.glb: time_mean(hfls)
+atmos.hfss.tavg-u-hxy-u.3hr.glb: time_mean(hfss)
+atmos.rlds.tavg-u-hxy-u.3hr.glb: time_mean(rlds)
+atmos.rlus.tavg-u-hxy-u.3hr.glb: time_mean(rlus)
+atmos.rsds.tavg-u-hxy-u.3hr.glb: time_mean(rsds)
+atmos.rsus.tavg-u-hxy-u.3hr.glb: time_mean(rsus)
+atmos.ts.tpt-u-hxy-u.6hr.glb: ts
+atmos.ps.tpt-u-hxy-u.6hr.glb: sp
+atmos.psl.tpt-u-hxy-u.6hr.glb: msl
+atmos.ta.tpt-p3-hxy-air.6hr.glb: above_surface(t, sp)
+atmos.ua.tpt-p3-hxy-air.6hr.glb: above_surface(u, sp)
+atmos.va.tpt-p3-hxy-air.6hr.glb: above_surface(v, sp)
+atmos.ta.tpt-p7h-hxy-air.6hr.glb: above_surface(ta, sp)
+atmos.ua.tpt-p7h-hxy-air.6hr.glb: above_surface(ua, sp)
+atmos.va.tpt-p7h-hxy-air.6hr.glb: above_surface(va, sp)
+atmos.hus.tpt-p7h-hxy-air.6hr.glb: above_surface(hus, sp)
+atmos.zg.tpt-p7h-hxy-air.6hr.glb: above_surface(zg, sp)
+atmos.tas.tavg-h2m-hxy-u.6hr.glb: "time_mean(`2t@oifs_1h`)"
+atmos.ts.tavg-u-hxy-u.6hr.glb: "time_mean(`ts@oifs_1h_own`)"
+atmos.ps.tavg-u-hxy-u.6hr.glb: "time_mean(`sp@oifs_1h`)"
+atmos.uas.tavg-h10m-hxy-u.6hr.glb: "time_mean(`10u@oifs_1h`)"
+atmos.vas.tavg-h10m-hxy-u.6hr.glb: "time_mean(`10v@oifs_1h`)"
+atmos.pr.tavg-u-hxy-u.6hr.glb: time_mean(pr)
+atmos.prsn.tavg-u-hxy-u.6hr.glb: time_mean(prsn)
+atmos.rlds.tavg-u-hxy-u.6hr.glb: time_mean(rlds)
+atmos.rsds.tavg-u-hxy-u.6hr.glb: time_mean(rsds)
+# Wind speed and humidity at the surface, from single steps (an hourly mean is one model step),
+# averaged after: the mean of the speeds, not the speed of the mean wind (ADR 0026).
+atmos.sfcWind.tavg-h10m-hxy-u.1hr.glb: "wind_speed(`10u@oifs_1h`, `10v@oifs_1h`)"
+atmos.sfcWind.tavg-h10m-hxy-u.3hr.glb: "time_mean(wind_speed(`10u@oifs_1h`, `10v@oifs_1h`))"
+atmos.sfcWind.tavg-h10m-hxy-u.6hr.glb: "time_mean(wind_speed(`10u@oifs_1h`, `10v@oifs_1h`))"
+atmos.sfcWind.tavg-h10m-hxy-u.day.glb: "time_mean(wind_speed(`10u@oifs_1h`, `10v@oifs_1h`))"
+atmos.sfcWind.tavg-h10m-hxy-u.mon.glb: "time_mean(wind_speed(`10u@oifs_1h`, `10v@oifs_1h`))"
+atmos.sfcWind.tavg-h10m-hxy-u.mon.30S-90S: "time_mean(wind_speed(`10u@oifs_1h`, `10v@oifs_1h`))"
+atmos.hurs.tavg-h2m-hxy-u.1hr.glb: "relative_humidity(`2t@oifs_1h`, `2d@oifs_1h`)"
+atmos.hurs.tpt-h2m-hxy-u.3hr.glb: "relative_humidity(`2t@oifs_3h_pt`, `2d@oifs_3h_pt`)"
+atmos.hurs.tavg-h2m-hxy-u.6hr.glb: "time_mean(relative_humidity(`2t@oifs_1h`, `2d@oifs_1h`))"
+atmos.hurs.tavg-h2m-hxy-u.day.glb: "time_mean(relative_humidity(`2t@oifs_1h`, `2d@oifs_1h`))"
+atmos.hurs.tavg-h2m-hxy-u.mon.glb: "time_mean(relative_humidity(`2t@oifs_1h`, `2d@oifs_1h`))"
+atmos.hurs.tavg-h2m-hxy-u.mon.30S-90S: "time_mean(relative_humidity(`2t@oifs_1h`, `2d@oifs_1h`))"
+atmos.huss.tpt-h2m-hxy-u.1hr.glb: "specific_humidity(`2d@oifs_1h_pt`, `sp@oifs_1h_pt`)"
+atmos.huss.tpt-h2m-hxy-u.3hr.glb: "specific_humidity(`2d@oifs_3h_pt`, `sp@oifs_3h_pt`)"
+atmos.huss.tavg-h2m-hxy-u.6hr.glb: "time_mean(specific_humidity(`2d@oifs_1h`, `sp@oifs_1h`))"
+atmos.huss.tavg-h2m-hxy-u.day.glb: "time_mean(specific_humidity(`2d@oifs_1h`, `sp@oifs_1h`))"
+atmos.huss.tavg-h2m-hxy-u.mon.glb: "time_mean(specific_humidity(`2d@oifs_1h`, `sp@oifs_1h`))"
+atmos.huss.tavg-h2m-hxy-u.mon.30S-90S: "time_mean(specific_humidity(`2d@oifs_1h`, `sp@oifs_1h`))"
+# REcoM (FESOM2). fgco2: mol C to kg C with carbon's molar mass (as AWI's own rule).
+ocnBgchem.fgco2.tavg-u-hxy-sea.mon.glb: scale(CO2f, factor=12.011, units="g mol-1")
+ocnBgchem.dissic.tavg-ol-hxy-sea.mon.glb: DIC
+ocnBgchem.phyc.tavg-ol-hxy-sea.mon.glb: PhyC + DiaC
+ocnBgchem.chl.tavg-ol-hxy-sea.mon.glb: PhyChl + DiaChl
+ocnBgchem.intpp.tavg-u-hxy-sea.mon.glb: NPPn + NPPd
+# Nitrogen production south of 30S (as AWI's rules); the region cuts the cells (ADR 0021).
+ocnBgchem.intpbn.tavg-u-hxy-sea.mon.30S-90S: NNAn + NNAd
+ocnBgchem.dfe.tavg-ol-hxy-sea.mon.glb: DFe
+ocnBgchem.pp.tavg-ol-hxy-sea.mon.glb: NPPn3D + NPPd3D
+# Surface variants: FESOM's first layer as it is (as AWI's own: no interpolation).
+ocnBgchem.dfe.tavg-ols-hxy-sea.mon.glb: surface_layer(DFe)
+ocnBgchem.pp.tavg-ols-hxy-sea.mon.glb: surface_layer(NPPn3D + NPPd3D)
+# Daily REcoM (as AWI's rules): the same names, read from FESOM's daily streams (the output's
+# frequency chooses); the surface ones from its own surface files, no layer to pick.
+ocnBgchem.intpp.tavg-u-hxy-sea.day.glb: NPPn + NPPd
+ocnBgchem.chl.tavg-ols-hxy-sea.day.glb: PhyChl + DiaChl
+ocnBgchem.o2.tavg-ols-hxy-sea.day.glb: O2
+ocnBgchem.co3.tavg-ols-hxy-sea.day.glb: CO3
+ocnBgchem.ph.tavg-ols-hxy-sea.day.glb: pH
+ocnBgchem.phyc.tavg-ols-hxy-sea.day.glb: PhyC + DiaC
+ocnBgchem.phydiat.tavg-ols-hxy-sea.day.glb: DiaC
+ocnBgchem.detoc.tavg-ol-hxy-sea.day.glb: DetC + idetz2c
+ocnBgchem.dissoc.tavg-ol-hxy-sea.day.glb: DOC
+ocnBgchem.zmeso.tavg-ol-hxy-sea.day.glb: HetC
+ocnBgchem.zmicro.tavg-ol-hxy-sea.day.glb: Zoo3C
+ocnBgchem.zooc.tavg-ol-hxy-sea.day.glb: HetC + Zoo2C + Zoo3C
+# Fixed fields from the FESOM mesh (as AWI's published ones).
+ocean.areacello.ti-u-hxy-u.fx.glb: cell_area
+ocean.volcello.ti-ol-hxy-sea.fx.glb: level_area * level_thickness
+ocean.thkcello.ti-ol-hxy-sea.fx.glb: cell_thickness
+# masscello: FESOM is Boussinesq, so mass per area is the reference density times the
+# thickness (the table's rule). 1030 kg m-3 is FESOM's density_0 (default; the run's
+# namelists don't set it). AWI's published masscello is the same (checked 2026-12-21).
+ocean.masscello.ti-ol-hxy-sea.fx.glb: scale(cell_thickness, factor=1030, units="kg m-3")
+# Monthly: FESOM's own layer thickness. Constant in the historical run (linfs, no partial
+# cells; = cell_thickness, checked 2026-12-21), but it would follow the free surface under zstar.
+ocean.thkcello.tavg-ol-hxy-sea.mon.glb: hnode
+ocean.masscello.tavg-ol-hxy-sea.mon.glb: scale(hnode, factor=1030, units="kg m-3")
+# Sea ice from FESOM: a fraction (a_ice) to percent.
+seaIce.siconc.tavg-u-hxy-u.day.glb: a_ice
+seaIce.siconc.tavg-u-hxy-u.mon.glb: time_mean(a_ice)

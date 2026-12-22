@@ -1,0 +1,75 @@
+<svg class="mw" viewBox="0 0 960 580" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i5-title i5-desc">
+<title id="i5-title">The anatomy of model.yaml</title>
+<desc id="i5-desc">Three parts, linked left to right. Variables are quantities: 2t, tisr, tsr, NPPn, DIC and a_ice. Each is in one or more streams: 2t in oifs_1m; tisr and tsr in oifs_1m_accumulated; NPPn in fesom_mon and fesom_day; DIC in fesom_mon; a_ice in fesom_ice_day. Streams are sets of files the model writes, each on a grid: the two OpenIFS streams on oifs_remapped (in the files, regular, label g271), the three FESOM streams on core3 (from the FESOM mesh, unstructured, label g236). Below each part, the facts that belong there. Variables: streams, units, units_correction, level_kind, mask, missing_means, variable. Streams: grid, files, frequency, time_method, accumulated. Grids: provider, layout, label, path, levels, fields, description.</desc>
+<defs><marker id="i5-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<!-- column headers -->
+<text class="big model-t" x="40" y="32">variables</text>
+<text class="s" x="40" y="54">a quantity, in every file it is in</text>
+<text class="big model-t" x="360" y="32">streams</text>
+<text class="s" x="360" y="54">a set of files the model writes</text>
+<text class="big model-t" x="690" y="32">grids</text>
+<text class="s" x="690" y="54">where the values sit</text>
+<text class="s" x="290" y="76">is in</text>
+<text class="s" x="624" y="76">is on</text>
+<!-- variables -->
+<rect class="paper" x="40" y="80" width="220" height="44" rx="7"/>
+<text class="code" x="52" y="98" font-weight="700">2t</text><text class="s" x="52" y="116">2 m temperature</text>
+<rect class="paper" x="40" y="134" width="220" height="44" rx="7"/>
+<text class="code" x="52" y="152" font-weight="700">tisr</text><text class="s" x="52" y="170">incoming solar, top of atmosphere</text>
+<rect class="paper" x="40" y="188" width="220" height="44" rx="7"/>
+<text class="code" x="52" y="206" font-weight="700">tsr</text><text class="s" x="52" y="224">net solar, top of atmosphere</text>
+<rect class="paper" x="40" y="242" width="220" height="44" rx="7"/>
+<text class="code" x="52" y="260" font-weight="700">NPPn</text><text class="s" x="52" y="278">written monthly and daily</text>
+<rect class="paper" x="40" y="296" width="220" height="44" rx="7"/>
+<text class="code" x="52" y="314" font-weight="700">DIC</text><text class="s" x="52" y="332">units_correction: [mmol/m3]</text>
+<rect class="paper" x="40" y="350" width="220" height="44" rx="7"/>
+<text class="code" x="52" y="368" font-weight="700">a_ice</text><text class="s" x="52" y="386">missing_means: 0 (ice-free)</text>
+<!-- variable -> stream -->
+<path class="line" d="M262,102 H356" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M262,156 L356,182" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M262,210 L356,184" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M262,264 H356" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M262,264 L356,316" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M262,318 L356,266" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M262,372 H356" marker-end="url(#i5-arrow)"/>
+<!-- streams -->
+<rect class="paper" x="360" y="80" width="240" height="44" rx="7"/>
+<text class="code" x="372" y="98" font-weight="700">oifs_1m</text><text class="s" x="372" y="116">mon, a file per variable and year</text>
+<rect class="paper" x="360" y="161" width="240" height="44" rx="7"/>
+<text class="code" x="372" y="179" font-weight="700">oifs_1m_accumulated</text><text class="s" x="372" y="197">mon, accumulated: 1h</text>
+<rect class="paper" x="360" y="242" width="240" height="44" rx="7"/>
+<text class="code" x="372" y="260" font-weight="700">fesom_mon</text><text class="s" x="372" y="278">mon</text>
+<rect class="paper" x="360" y="296" width="240" height="44" rx="7"/>
+<text class="code" x="372" y="314" font-weight="700">fesom_day</text><text class="s" x="372" y="332">day</text>
+<rect class="paper" x="360" y="350" width="240" height="44" rx="7"/>
+<text class="code" x="372" y="368" font-weight="700">fesom_ice_day</text><text class="s" x="372" y="386">day</text>
+<!-- stream -> grid -->
+<path class="line" d="M602,102 L686,140" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M602,183 L686,144" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M602,264 L686,316" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M602,318 H686" marker-end="url(#i5-arrow)"/>
+<path class="line" d="M602,372 L686,320" marker-end="url(#i5-arrow)"/>
+<!-- grids -->
+<rect class="paper" x="690" y="120" width="250" height="44" rx="7"/>
+<text class="code" x="702" y="138" font-weight="700">oifs_remapped</text><text class="s" x="702" y="156">in_file, regular, g271</text>
+<rect class="paper" x="690" y="296" width="250" height="44" rx="7"/>
+<text class="code" x="702" y="314" font-weight="700">core3</text><text class="s" x="702" y="332">fesom_mesh, unstructured, g236</text>
+<!-- the facts each part holds -->
+<text class="h" x="40" y="440">the facts each part holds</text>
+<rect class="model" x="40" y="452" width="260" height="116" rx="10"/>
+<text class="code" x="56" y="476">streams  units</text>
+<text class="code" x="56" y="496">units_correction</text>
+<text class="code" x="56" y="516">level_kind  mask</text>
+<text class="code" x="56" y="536">missing_means</text>
+<text class="code" x="56" y="556">variable  <tspan class="s">(name in the files)</tspan></text>
+<rect class="model" x="360" y="452" width="240" height="116" rx="10"/>
+<text class="code" x="376" y="476">grid  files</text>
+<text class="code" x="376" y="496">frequency</text>
+<text class="code" x="376" y="516">time_method</text>
+<text class="code" x="376" y="536">accumulated</text>
+<rect class="model" x="690" y="452" width="250" height="116" rx="10"/>
+<text class="code" x="706" y="476">provider  layout</text>
+<text class="code" x="706" y="496">label  <tspan class="s">(CMIP7 grid label)</tspan></text>
+<text class="code" x="706" y="516">path  levels  fields</text>
+<text class="code" x="706" y="536">description</text>
+</svg>

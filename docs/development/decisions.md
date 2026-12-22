@@ -1,0 +1,57 @@
+# Decisions
+
+Each record says what was decided, what was turned down and why. They are kept as they were
+accepted, so an early one may describe something a later one extends.
+
+## Structure
+
+| Record | Decision |
+|---|---|
+| [1](../adr/0001-layers.md) | Four layers, and imports go one way |
+| [2](../adr/0002-canonical-form.md) | Readers return one canonical form, and nothing after them sees a model's names |
+| [5](../adr/0005-entry-points.md) | Every extension is an entry point, the built-in ones too |
+| [12](../adr/0012-diagnose-runs-the-same-stages.md) | `diagnose` runs the same stages as `run` |
+| [13](../adr/0013-conformance-kit.md) | A conformance kit says what every model plugin must do |
+
+## What a model is
+
+| Record | Decision |
+|---|---|
+| [10](../adr/0010-generic-levels-from-the-grid.md) | The grid says what a generic level is |
+| [11](../adr/0011-grid-fields-for-fixed-fields.md) | Fixed fields come from the grid |
+| [16](../adr/0016-what-a-missing-value-means.md) | What a missing value means is a model fact, with its reason |
+| [19](../adr/0019-name-in-the-files.md) | A variable can have another name in the files |
+| [20](../adr/0020-streams.md) | Streams, what a model writes, are apart from variables, what it is |
+| [27](../adr/0027-grid-paths-in-the-run-file.md) | The run file says where a grid's files are |
+
+## Recipes and units
+
+| Record | Decision |
+|---|---|
+| [4](../adr/0004-recipes-are-expressions.md) | A recipe is one expression |
+| [6](../adr/0006-units.md) | Units come from the file, and a correction needs a reason |
+| [8](../adr/0008-operation-units-and-accumulation.md) | Operations say what they do to units |
+| [14](../adr/0014-dimensionless-scales.md) | A scale nobody states is assumed in the open |
+| [18](../adr/0018-ocean-surface-layer.md) | The ocean surface is the uppermost layer, as it is |
+| [25](../adr/0025-below-the-ground.md) | What is below the ground is left out in the recipe, with the surface pressure |
+| [26](../adr/0026-wind-speed-and-humidity.md) | Wind speed and humidity are operations, and the dew point is over water |
+
+## Time
+
+| Record | Decision |
+|---|---|
+| [15](../adr/0015-time-methods.md) | How an input was sampled is checked against the output |
+| [17](../adr/0017-time-mean-in-recipes.md) | Averaging over time is written in the recipe |
+| [22](../adr/0022-no-means-from-point-samples.md) | Snapshots never become a mean |
+
+## Outputs
+
+| Record | Decision |
+|---|---|
+| [3](../adr/0003-finishing-from-the-spec.md) | Finishing follows from the spec, and users don't list its steps |
+| [7](../adr/0007-kinds-claim-table-axes.md) | The spec is compiled from the CMIP7 tables, and kinds claim its axes |
+| [9](../adr/0009-support-variables-and-coordinates.md) | Bounds and corners travel with the data |
+| [21](../adr/0021-regions.md) | A region is a cut, made last |
+| [23](../adr/0023-rules-taken-from-cmor.md) | Rules taken from CMOR |
+| [24](../adr/0024-choosing-table-and-vocabulary-versions.md) | A run file can choose the versions of the tables and the vocabulary |
+| [28](../adr/0028-bounds-of-a-layer.md) | A value that stands for a layer is written with its bounds |

@@ -1,0 +1,280 @@
+"""Running a parsed recipe: units first (no data read), then the values.
+
+``derive_units`` follows the expression with the inputs' units only, so a recipe whose result
+can't become the spec's units is refused before anything is computed. ``evaluate`` computes the
+result as a canonical dataset with one data variable, its ``units`` set to the derived ones.
+
+Arithmetic: ``+`` and ``-`` need compatible units (the right side is converted to the left's);
+``*`` and ``/`` combine them; a number is dimensionless (``x - 1`` with ``x`` in ``%`` takes away
+100 %). Temperatures in ``degC`` are not added or subtracted: the difference of two is not a
+temperature in ``degC``, and would get 273.15 too much in ``K``.
+
+A recipe with ``time_mean`` (an operation that ``resamples_time``) needs the output's
+frequency: ``time_periods`` works out the periods from the input's time bounds alone (cheap,
+every refusal before any value is computed), and the result carries their time bounds.
+
+>>> from mipwright.recipe import parse
+>>> from mipwright.recipe.operations import BUILTIN
+>>> r = parse("deaccumulate(tisr - tsr)", {"tisr", "tsr"}, BUILTIN)
+>>> to_cf(derive_units(r, {"tisr": "J m-2", "tsr": "J m-2"}, BUILTIN))
+'J m-2 s-1'
+>>> wrong = parse("tisr + `2t`", {"tisr", "2t"}, BUILTIN)
+>>> derive_units(wrong, {"tisr": "J m-2", "2t": "K"}, BUILTIN)
+Traceback (most recent call last):
+...
+mipwright.errors.MipwrightError: [recipe] 'tisr + `2t`': 1 problem
+  - tisr + `2t`: can't add 'K' to 'J m-2'
+"""
+
+import ast
+from collections.abc import Mapping
+
+import xarray as xr
+
+from mipwright import canonical
+from mipwright.errors import MipwrightError
+from mipwright.recipe import Operation, Recipe, _source
+from mipwright.recipe.timemean import Periods, periods
+from mipwright.units import Unit, conversion, is_offset_temperature, parse, to_cf
+
+_ONE = parse("1", layer="recipe")
+ACCUMULATED = canonical.ACCUMULATED
+
+
+def derive_units(
+    recipe: Recipe, inputs: Mapping[str, str], operations: Mapping[str, Operation]
+) -> Unit:
+    """The result's units from the inputs' CF units; every problem at once."""
+    problems: list[str] = []
+    result = _units(recipe.tree.body, recipe, inputs, operations, problems)
+    if problems or result is None:
+        unique = list(dict.fromkeys(problems))
+        n = len(unique)
+        raise MipwrightError(
+            "recipe", f"{recipe.text!r}: {n} problem{'s' * (n != 1)}", tuple(unique)
+        )
+    return result
+
+
+def time_periods(
+    recipe: Recipe,
+    data: xr.Dataset,
+    operations: Mapping[str, Operation],
+    frequency: str | None,
+) -> Periods | None:
+    """The output periods of a recipe that averages over time, from the inputs' time bounds and
+    the output's ``frequency``; None for a recipe that doesn't. Reads no data values."""
+    if not any(operations[op].resamples_time for op in recipe.operations):
+        return None
+    what = ", ".join(recipe.inputs)
+    if canonical.TIME_BOUNDS not in data:
+        raise MipwrightError(
+            "recipe",
+            f"time_mean({what}): the input has no time bounds, so which steps make each "
+            "period is unknown (instantaneous samples are not averaged into a mean, ADR 0022)",
+        )
+    if not frequency:
+        raise MipwrightError("recipe", f"time_mean({what}): no output frequency to average to")
+    return periods(data[canonical.TIME_BOUNDS], frequency, what)
+
+
+def evaluate(
+    recipe: Recipe,
+    data: xr.Dataset,
+    operations: Mapping[str, Operation],
+    name: str,
+    frequency: str | None = None,
+    known: Periods | None = None,
+) -> xr.Dataset:
+    """The recipe's result on canonical ``data``, as a canonical dataset whose one data
+    variable is ``name``. Coordinates, support variables (bounds, cell corners) and masks are
+    kept; a recipe with ``time_mean`` gets the time bounds of the output ``frequency``.
+    ``known``: its ``time_periods``, when they are worked out already."""
+    canonical.require(data, "the reader")
+    units = derive_units(recipe, {n: data[n].attrs["units"] for n in recipe.inputs}, operations)
+    found = known or time_periods(recipe, data, operations, frequency)
+    with xr.set_options(keep_attrs=True):
+        value = _value(recipe.tree.body, recipe, data, operations, found)
+    if not isinstance(value, xr.DataArray):
+        raise MipwrightError("recipe", f"{recipe.text!r}: the result is a number, not data")
+    # a copy: a recipe that is one input's name returns that input, whose attributes the run
+    # record still reads
+    value = value.copy(deep=False).rename(name)
+    value.attrs = {"units": to_cf(units)}
+    keep = [
+        v
+        for v in canonical.SUPPORT
+        if v in data
+        and set(data[v].dims) - canonical.HELPER_DIMS <= set(value.dims)
+        and not (found and v == canonical.TIME_BOUNDS)
+    ]
+    masks = [
+        str(v)
+        for v in data.data_vars
+        if str(v).startswith(canonical.MASK_PREFIX)
+        and set(data[v].dims) <= set(value.dims)
+        and not (found and canonical.TIME in data[v].dims)  # on the input's steps, not the periods
+    ]
+    support = {v: data[v] for v in (*keep, *masks)}
+    if found:
+        support[canonical.TIME_BOUNDS] = xr.DataArray(
+            found.bounds,
+            dims=(canonical.TIME, canonical.BOUND),
+            coords={canonical.TIME: value[canonical.TIME]},
+        )
+    return xr.Dataset({name: value, **support})
+
+
+def _name(node: ast.Name, recipe: Recipe) -> str:
+    return recipe.names.get(node.id, node.id)
+
+
+def _keywords(node: ast.Call) -> dict[str, object]:
+    return {str(k.arg): k.value.value for k in node.keywords if isinstance(k.value, ast.Constant)}
+
+
+def _units(
+    node: ast.expr,
+    recipe: Recipe,
+    inputs: Mapping[str, str],
+    operations: Mapping[str, Operation],
+    problems: list[str],
+) -> Unit | None:
+    def walk(child: ast.expr) -> Unit | None:
+        return _units(child, recipe, inputs, operations, problems)
+
+    text = _text(node, recipe)
+    match node:
+        case ast.Name():
+            name = _name(node, recipe)
+            try:
+                return parse(inputs[name], layer="recipe", what=name)
+            except MipwrightError as err:
+                problems.append(err.message)
+                return None
+        case ast.Constant():
+            return _ONE
+        case ast.UnaryOp(operand=operand):
+            return walk(operand)
+        case ast.BinOp(op=op, left=left, right=right):
+            a, b = walk(left), walk(right)
+            if a is None or b is None:
+                return None
+            if isinstance(op, ast.Mult):
+                return a * b
+            if isinstance(op, ast.Div):
+                return a / b
+            if a.dimensionality != b.dimensionality:
+                verb = "add" if isinstance(op, ast.Add) else "subtract"
+                problems.append(f"{text}: can't {verb} {to_cf(b)!r} to {to_cf(a)!r}")
+                return None
+            if is_offset_temperature(a) or is_offset_temperature(b):
+                verb = "add" if isinstance(op, ast.Add) else "subtract"
+                problems.append(
+                    f"{text}: can't {verb} temperatures in {to_cf(a)!r} and {to_cf(b)!r}: the "
+                    "result would not be a temperature on that scale; it takes both in K"
+                )
+                return None
+            try:
+                conversion(to_cf(b), to_cf(a), layer="recipe")
+            except MipwrightError as err:
+                problems.append(f"{text}: {err.message}")
+                return None
+            return a
+        case ast.Call(func=ast.Name(id=func), args=args):
+            found = [walk(arg) for arg in args]
+            if any(u is None for u in found):
+                return None
+            try:
+                return operations[func].units(*found, **_keywords(node))
+            except MipwrightError as err:
+                problems.append(f"{text}: {err.message}")
+                return None
+    problems.append(f"not allowed in a recipe: {text!r}")
+    return None
+
+
+def _value(
+    node: ast.expr,
+    recipe: Recipe,
+    data: xr.Dataset,
+    operations: Mapping[str, Operation],
+    found: Periods | None = None,
+) -> xr.DataArray | float:
+    def walk(child: ast.expr) -> xr.DataArray | float:
+        return _value(child, recipe, data, operations, found)
+
+    match node:
+        case ast.Name():
+            return data[_name(node, recipe)]
+        case ast.Constant(value=int() | float() as number):
+            return float(number)
+        case ast.UnaryOp(operand=operand):
+            return -walk(operand)
+        case ast.BinOp(op=op, left=left, right=right):
+            a, b = walk(left), walk(right)
+            if isinstance(op, ast.Mult | ast.Div):
+                period = _accumulation(a, b, op, _text(node, recipe))
+                out = a * b if isinstance(op, ast.Mult) else a / b
+                if isinstance(out, xr.DataArray):
+                    out.attrs.pop(ACCUMULATED, None)
+                    if period:
+                        out.attrs[ACCUMULATED] = period
+                return out
+            _same_accumulation(a, b, _text(node, recipe))
+            ua = to_cf(_units(left, recipe, _input_units(data), operations, []) or _ONE)
+            ub = to_cf(_units(right, recipe, _input_units(data), operations, []) or _ONE)
+            if ua != ub:
+                convert = conversion(ub, ua, layer="recipe")
+                if isinstance(b, xr.DataArray):
+                    b = convert.apply(b)
+                else:  # a number: 1 is 100 %
+                    b = b * convert.scale + convert.offset
+            return a + b if isinstance(op, ast.Add) else a - b
+        case ast.Call(func=ast.Name(id=func), args=args):
+            op = operations[func]
+            values: list[object] = []
+            for arg in args:
+                value = walk(arg)
+                if isinstance(value, xr.DataArray):  # arithmetic keeps the left side's units
+                    units = _units(arg, recipe, _input_units(data), operations, []) or _ONE
+                    value = value.assign_attrs(units=to_cf(units))
+                values.append(value)
+            if op.resamples_time:
+                values.append(found)
+            return op.function(*values, **_keywords(node))
+    raise MipwrightError("recipe", f"not allowed in a recipe: {_text(node, recipe)!r}")
+
+
+def _input_units(data: xr.Dataset) -> dict[str, str]:
+    return {str(n): str(data[n].attrs.get("units", "")) for n in data.data_vars}
+
+
+def _accumulation(
+    a: xr.DataArray | float, b: xr.DataArray | float, op: ast.operator, text: str
+) -> str | None:
+    """The period a product or quotient is still summed over: the one field's that is. The
+    quotient of two sums over the same period is a ratio, no longer a sum."""
+    pa, pb = (x.attrs.get(ACCUMULATED) if isinstance(x, xr.DataArray) else None for x in (a, b))
+    if isinstance(op, ast.Div) and pa == pb:
+        return None
+    if pb and (pa or isinstance(op, ast.Div)):
+        raise MipwrightError(
+            "recipe",
+            f"{text}: a sum over {pb} can't be combined like this; deaccumulate it first",
+        )
+    return pa or pb
+
+
+def _same_accumulation(a: xr.DataArray | float, b: xr.DataArray | float, text: str) -> None:
+    """Fields summed over different periods can't be added: say so instead of mixing them."""
+    if isinstance(a, xr.DataArray) and isinstance(b, xr.DataArray):
+        pa, pb = a.attrs.get(ACCUMULATED), b.attrs.get(ACCUMULATED)
+        if pa != pb:
+            raise MipwrightError(
+                "recipe", f"{text}: accumulated over {pa or 'nothing'} and {pb or 'nothing'}"
+            )
+
+
+def _text(node: ast.expr, recipe: Recipe) -> str:
+    return _source(node, recipe.names)

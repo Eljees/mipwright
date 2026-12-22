@@ -1,0 +1,287 @@
+from typing import Any, cast
+
+import pytest
+
+from mipwright.errors import MipwrightError
+from mipwright.model import Fill, ModelDescription
+
+FESOM: dict[str, Any] = {
+    "name": "awiesm3-recom",
+    "calendar": "proleptic_gregorian",
+    "reader": "fesom",
+    "grids": {
+        "core2": {
+            "provider": "fesom_mesh",
+            "layout": "unstructured",
+            "label": "gn",
+            "path": "mesh",
+            "levels": {"olevel": "depth_coord"},
+        }
+    },
+    "streams": {
+        "mon": {"grid": "core2", "files": "{variable}.fesom.{year}.nc", "frequency": "mon"},
+    },
+    "variables": {
+        "chl": {"streams": ["mon"], "mask": "sea", "level_kind": "depth"},
+        "fgco2": {"streams": ["mon"], "variable": "CO2f", "units": "mmolC m-2 d-1"},
+    },
+}
+
+DAILY = {
+    **FESOM,
+    "streams": {
+        **FESOM["streams"],
+        "day": {
+            "grid": "core2",
+            "files": "{variable}_day.fesom.{year}.nc",
+            "frequency": "day",
+            "time_method": "mean",
+        },
+    },
+    "variables": {"NPPn": {"streams": ["mon", "day"]}, "chl": {"streams": ["mon"]}},
+}
+
+
+def problems(data: dict[str, Any]) -> tuple[str, ...]:
+    with pytest.raises(MipwrightError) as err:
+        ModelDescription.from_mapping(data)
+    assert err.value.layer == "model"
+    return err.value.problems
+
+
+def test_a_model_is_data():
+    model = ModelDescription.from_mapping(FESOM)
+    assert sorted(model.variables) == ["chl", "fgco2"]
+    assert model.variables["chl"].level_kind == "depth"
+    assert model.streams["mon"].frequency == "mon"
+    assert model.grids["core2"].path == "mesh"
+    assert dict(model.grids["core2"].levels) == {"olevel": "depth_coord"}
+
+
+def test_a_variable_in_a_stream_has_the_facts_of_both():
+    fgco2 = ModelDescription.from_mapping(FESOM).resolve("fgco2", "mon")
+    assert (fgco2.name, fgco2.in_file, fgco2.files) == ("fgco2", "CO2f", "CO2f.fesom.{year}.nc")
+    assert (fgco2.grid, fgco2.units, fgco2.stream, fgco2.frequency) == (
+        "core2",
+        "mmolC m-2 d-1",
+        "mon",
+        "mon",
+    )
+
+
+def test_one_stream_serves_every_output():
+    model = ModelDescription.from_mapping(FESOM)
+    assert model.choose_stream("chl", "day") == ("mon", "its only stream")
+
+
+def test_the_output_frequency_chooses_among_streams():
+    model = ModelDescription.from_mapping(DAILY)
+    day = model.resolve("NPPn", "day")
+    assert (day.stream, day.files, day.time_method) == ("day", "NPPn_day.fesom.{year}.nc", "mean")
+    assert model.choose_stream("NPPn", "mon") == ("mon", "the output's frequency")
+
+
+def test_a_recipe_names_the_stream_where_the_frequency_cant_choose():
+    model = ModelDescription.from_mapping(DAILY)
+    assert model.inputs() == ["NPPn", "NPPn@day", "NPPn@mon", "chl"]
+    named = model.resolve("NPPn@day", "mon")
+    assert (named.name, named.in_file, named.stream) == ("NPPn@day", "NPPn", "day")
+    assert model.choose_stream("NPPn@day", "mon")[1] == "named in the recipe"
+    with pytest.raises(MipwrightError, match=r"none at the output's frequency yr.*`NPPn@mon`"):
+        model.choose_stream("NPPn", "yr")
+    with pytest.raises(MipwrightError, match=r"NPPn is not in stream 'week'"):
+        model.choose_stream("NPPn@week", "mon")
+
+
+def test_readable_lists_each_variable_in_each_stream():
+    readable = ModelDescription.from_mapping(DAILY).readable()
+    assert sorted(readable) == ["NPPn@day", "NPPn@mon", "chl"]
+    assert readable["NPPn@mon"].files == "NPPn.fesom.{year}.nc"
+
+
+def test_a_fact_in_the_wrong_place_is_refused_and_placed():
+    bad = {
+        **FESOM,
+        "streams": {"mon": {**FESOM["streams"]["mon"], "units": "K"}},
+        "variables": {"chl": {"streams": ["mon"], "grid": "core2", "time_method": "mean"}},
+    }
+    assert problems(bad) == (
+        "streams.mon.units: a variable fact; it belongs on each variable in the stream",
+        "variables.chl.grid: a stream fact; it belongs on the variable's stream",
+        "variables.chl.time_method: a stream fact; it belongs on the variable's stream",
+    )
+
+
+def test_streams_are_checked():
+    bad = {
+        **FESOM,
+        "streams": {
+            "mon": {"grid": "core3", "files": "x", "frequency": "monthly", "time_method": "avg"},
+        },
+        "variables": {"chl": {"streams": ["mon", "week"]}, "no3": {"streams": []}},
+    }
+    assert problems(bad) == (
+        "streams.mon.frequency: 'monthly', one of 1hr, 3hr, 6hr, day, mon, yr",
+        "streams.mon.time_method: 'avg', one of mean, point, maximum, minimum, sum",
+        "streams.mon.grid: 'core3' is not in grids (grids: core2)",
+        "variables.chl.streams: 'week' not in streams (streams: mon)",
+        "variables.no3.streams: expected a list of stream names",
+    )
+
+
+def test_two_variables_of_one_name_in_one_stream_are_refused():
+    bad = {
+        **FESOM,
+        "variables": {"chl": {"streams": ["mon"]}, "x": {"streams": ["mon"], "variable": "chl"}},
+    }
+    assert problems(bad) == ("streams.mon: chl, x are all 'chl' in its files",)
+
+
+def test_grid_levels_must_map_names_to_names():
+    grid = {"provider": "fesom_mesh", "layout": "unstructured", "label": "gn", "levels": ["olevel"]}
+    assert problems({**FESOM, "grids": {"core2": grid}}) == (
+        "grids.core2.levels: expected a mapping of names to names",
+    )
+
+
+def test_grid_fields_are_recipe_inputs():
+    grids = {"core2": {**FESOM["grids"]["core2"], "fields": ["cell_area", "level_area"]}}
+    model = ModelDescription.from_mapping({**FESOM, "grids": grids})
+    assert model.grids["core2"].fields == ("cell_area", "level_area")
+    assert model.inputs() == ["cell_area", "chl", "fgco2", "level_area"]
+    assert model.field_grid("cell_area") is model.grids["core2"]
+    assert model.field_grid("chl") is None
+
+
+def test_a_field_name_must_say_one_thing():
+    core2 = {**FESOM["grids"]["core2"], "fields": ["cell_area", "chl"]}
+    grids = {"core2": core2, "core3": {**core2, "fields": ["cell_area"]}}
+    assert problems({**FESOM, "grids": grids}) == (
+        "grids.core2, core3.fields: 'cell_area' is on 2 grids; recipes can't tell which",
+        "variables.chl: also a field of grid 'core2'; recipes can't tell which",
+    )
+
+
+def test_every_problem_at_once():
+    bad = {
+        **FESOM,
+        "grids": {"core2": {"provider": "fesom_mesh", "layout": "triangles", "label": "gn"}},
+        "variables": {"chl": {"stream": ["mon"]}, "no3": "oops"},
+    }
+    assert list(problems(bad)) == [
+        "grids.core2.layout: 'triangles', one of ('regular', 'unstructured')",
+        "variables.no3: expected a mapping",
+        "variables.chl.streams: missing",
+        "variables.chl.stream: unknown key"
+        " (known: level_kind, mask, missing_means, streams, units, units_correction, variable)",
+    ]
+
+
+def test_the_name_in_the_file_may_differ_from_the_key():
+    model = ModelDescription.from_mapping(FESOM)
+    assert model.variables["fgco2"].in_file == "CO2f"
+    assert model.variables["chl"].in_file == "chl"
+    bad = {**FESOM, "variables": {"x": {"streams": ["mon"], "variable": ""}}}
+    assert problems(bad) == ("variables.x.variable: expected a non-empty string",)
+
+
+def test_descriptions_are_frozen():
+    model = ModelDescription.from_mapping(FESOM)
+    with pytest.raises(TypeError):
+        model.variables["x"] = model.variables["chl"]  # ty: ignore[invalid-assignment]
+
+
+def test_from_yaml(tmp_path):
+    path = tmp_path / "model.yaml"
+    path.write_text("name: m\ncalendar: standard\nreader: r\nvariables: {}\n")
+    assert ModelDescription.from_yaml(path).name == "m"
+
+
+def test_from_yaml_names_the_file_on_errors(tmp_path):
+    path = tmp_path / "model.yaml"
+    path.write_text("- just\n- a list\n")
+    with pytest.raises(
+        MipwrightError, match=r"\[model\] .*model.yaml: expected a mapping at the top"
+    ):
+        ModelDescription.from_yaml(path)
+
+
+DIC_FIX = {"found": "[mmol/m3]", "units": "mmol m-3", "reason": "REcoM puts units in brackets"}
+
+
+def test_a_units_correction_is_a_reviewed_fact():
+    data = {**FESOM, "variables": {"DIC": {"streams": ["mon"], "units_correction": DIC_FIX}}}
+    fix = ModelDescription.from_mapping(data).resolve("DIC", "mon").units_correction
+    assert fix is not None
+    assert (fix.found, fix.units, fix.reason) == (
+        "[mmol/m3]",
+        "mmol m-3",
+        "REcoM puts units in brackets",
+    )
+
+
+def test_a_units_correction_needs_all_three_parts():
+    fix = {"found": "[mmol/m3]", "units": ""}
+    data = {**FESOM, "variables": {"DIC": {"streams": ["mon"], "units_correction": fix}}}
+    assert problems(data) == (
+        "variables.DIC.units_correction.reason: missing",
+        "variables.DIC.units_correction.units: expected a non-empty string",
+    )
+
+
+def test_missing_means_needs_a_number_and_a_reason():
+    ok = {"streams": ["mon"], "missing_means": {"value": 0, "reason": "ice-free"}}
+    model = ModelDescription.from_mapping({**FESOM, "variables": {"a_ice": ok}})
+    assert model.variables["a_ice"].missing_means == Fill(0.0, "ice-free")
+    bad = {"streams": ["mon"], "missing_means": {"value": "zero", "reason": " "}}
+    assert problems({**FESOM, "variables": {"a_ice": bad}}) == (
+        "variables.a_ice.missing_means.value: expected a number, got 'zero'",
+        "variables.a_ice.missing_means.reason: expected a non-empty string",
+    )
+
+
+def test_facts_that_yaml_reads_as_numbers_are_reported():
+    """``units: 1`` without quotes ended in an AttributeError when the file was read."""
+    data = {
+        **FESOM,
+        "streams": {"mon": {**FESOM["streams"]["mon"], "accumulated": 1}},
+        "variables": {"a_ice": {"streams": ["mon"], "units": 1, "level_kind": None}},
+    }
+    assert problems(data) == (
+        "streams.mon.accumulated: expected text, got 1, which YAML reads as no text; "
+        "put it in quotes",
+        "variables.a_ice.units: expected text, got 1, which YAML reads as no text; "
+        "put it in quotes",
+        "variables.a_ice.level_kind: expected text, got nothing; put it in quotes",
+    )
+
+
+def test_a_name_yaml_reads_as_false_is_reported():
+    data = {**FESOM, "variables": {**FESOM["variables"], False: {"streams": ["mon"]}}}
+    assert problems(data) == (
+        "variables: the name False is not text; put it in quotes (YAML reads NO and ON as false "
+        "and true)",
+    )
+    assert problems(cast(Any, {**FESOM, False: 1}))[0].startswith("False: unknown key")
+
+
+@pytest.mark.parametrize("fields", [None, "cell_area", [1]])
+def test_grid_fields_must_be_a_list_of_names(fields):
+    grid = {**FESOM["grids"]["core2"], "fields": fields}
+    data = {**FESOM, "grids": {"core2": grid}}
+    assert problems(data) == ("grids.core2.fields: expected a list of names",)
+
+
+def test_a_grid_without_a_label_but_with_a_path_is_reported():
+    grid = {k: v for k, v in FESOM["grids"]["core2"].items() if k != "label"}
+    assert problems({**FESOM, "grids": {"core2": grid}}) == ("grids.core2.label: missing",)
+
+
+def test_a_duration_or_level_kind_that_doesnt_exist_is_the_descriptions_problem():
+    """They loaded, and failed later as a recipe's or a reader's mistake."""
+    mon = {**FESOM["streams"]["mon"], "accumulated": "1hr"}
+    chl = {**FESOM["variables"]["chl"], "level_kind": "presure"}
+    data = {**FESOM, "streams": {"mon": mon}, "variables": {"chl": chl}}
+    duration, kind = problems(data)
+    assert duration.startswith("streams.mon.accumulated: duration '1hr' not understood")
+    assert kind == ("variables.chl.level_kind: 'presure', one of pressure, depth, height, model")

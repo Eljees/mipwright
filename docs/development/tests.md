@@ -1,0 +1,47 @@
+---
+hide:
+  - toc
+---
+
+# What the tests protect
+
+mipwright makes a few promises: a new model needs no change to the core, a recipe can't go wrong
+quietly, the files pass the official checker. Each promise has a test that fails when it is
+broken.
+
+<figure class="mw-figure">
+--8<-- "i16-promises.svg"
+<figcaption>From the inside out: tests of the core's own rules, tests of a plugin on small files
+laid out like its model's, and tests of the files that come out.</figcaption>
+</figure>
+
+## Running them
+
+```sh
+uv run pytest                              # everything
+uv run pytest tests                        # the core alone: seconds
+uv run pytest tests/test_kinds.py -k depth # one part
+uv run pre-commit run --all-files          # ruff and ty
+```
+
+CI runs all of this on every push to `main` and on every pull request (`.github/workflows/ci.yml`).
+
+The test of the official checker writes files at real grid sizes and is the slowest part. If
+tests say that the vocabulary isn't installed or that the descriptions are missing, run
+`uv run mipwright versions install`.
+
+## Writing one
+
+- **Test through the front door.** Most tests of a recipe or a kind start from a small canonical
+  dataset (`canonical_data` in `tests/helpers.py`) and look at the finished output.
+- **Prove that no data is read.** The `no_reads` fixture is an array that fails when anyone asks for
+  its values. Give it to a new check.
+- **Check the message too.** A refusal is part of what users see, so tests match its text.
+- **Give a mistake its own test.** When a real run shows a problem, write the test that would have
+  caught it first, then fix it.
+
+## Real output
+
+Test files have a model's layout but not its size or its surprises. A change to reading, finishing
+or writing should also run on real output before it is called done: `mipwright diagnose`, then
+`mipwright run`, then the official checker on the result.

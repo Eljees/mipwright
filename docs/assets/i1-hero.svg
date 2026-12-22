@@ -1,0 +1,71 @@
+<svg class="mw" viewBox="0 0 960 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i1-title i1-desc">
+<title id="i1-title">From model files to checked CMIP7 files</title>
+<desc id="i1-desc">Model files from OpenIFS through XIOS, FESOM2 and any other model with a plugin go into mipwright. Inside, four parts each know one thing: the model plugin knows what the files hold, the recipe says the science, the spec says what CMIP asks for, and axis kinds finish and check each axis. Every output passes the same fixed stages. Out come CMIP7 files that pass the official checker, each with a run record.</desc>
+<defs>
+<marker id="i1-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+<!-- model files -->
+<text class="h" x="20" y="34">Model files</text>
+<text class="s" x="20" y="52">as the model wrote them</text>
+<g>
+<path class="paper" d="M20,72 h150 l14,14 v62 h-164 z"/>
+<text class="h" x="32" y="96">OpenIFS via XIOS</text>
+<text class="code" x="32" y="118">2t, time_counter</text>
+<text class="s" x="32" y="138">regular and native grid</text>
+</g>
+<g>
+<path class="paper" d="M20,166 h150 l14,14 v62 h-164 z"/>
+<text class="h" x="32" y="190">FESOM2 / REcoM</text>
+<text class="code" x="32" y="212">DIC  [mmol/m3]</text>
+<text class="s" x="32" y="232">triangular ocean mesh</text>
+</g>
+<g>
+<path class="paper" d="M20,260 h150 l14,14 v62 h-164 z"/>
+<text class="h" x="32" y="284">Your model</text>
+<text class="s" x="32" y="306">its own names and units</text>
+<text class="s" x="32" y="326">with a plugin of its own</text>
+</g>
+<path class="line" d="M196,204 H242" marker-end="url(#i1-arrow)"/>
+<!-- mipwright -->
+<rect x="250" y="20" width="446" height="360" rx="14" fill="none" stroke="var(--mw-line)" stroke-width="1.6"/>
+<text class="big" x="270" y="50">mipwright</text>
+<text class="s" x="372" y="50">four parts, each knowing one thing</text>
+<rect class="model" x="270" y="68" width="200" height="104" rx="10"/>
+<text class="h model-t" x="284" y="94">Model plugin</text>
+<text x="284" y="116">what the files hold</text>
+<text class="code" x="284" y="138">model.yaml + reader</text>
+<text class="s" x="284" y="158">written by a model expert</text>
+<rect class="recipe" x="478" y="68" width="200" height="104" rx="10"/>
+<text class="h recipe-t" x="492" y="94">Recipe</text>
+<text x="492" y="116">the science, one line</text>
+<text class="code" x="492" y="138">NPPn + NPPd</text>
+<text class="s" x="492" y="158">written by a scientist</text>
+<rect class="spec" x="270" y="180" width="200" height="104" rx="10"/>
+<text class="h spec-t" x="284" y="206">Spec</text>
+<text x="284" y="228">what CMIP asks for</text>
+<text class="s" x="284" y="250">data request, CMOR tables,</text>
+<text class="s" x="284" y="268">vocabularies, grid label</text>
+<rect class="core" x="478" y="180" width="200" height="104" rx="10"/>
+<text class="h core-t" x="492" y="206">Axis kinds</text>
+<text x="492" y="228">finish and check each axis</text>
+<text class="s" x="492" y="250">time, lat/lon, mesh cells,</text>
+<text class="s" x="492" y="268">depth, pressure, scalar</text>
+<rect class="run" x="270" y="296" width="408" height="66" rx="10"/>
+<text class="h" x="284" y="322">The same fixed stages for every output</text>
+<text class="s" x="284" y="344">no pipeline to write; names and attributes come from the spec</text>
+<path class="line" d="M698,204 H736" marker-end="url(#i1-arrow)"/>
+<!-- outputs -->
+<text class="h" x="744" y="34">CMIP7 files</text>
+<text class="s" x="744" y="52">as CMIP asks for them</text>
+<path class="paper" d="M744,72 h180 l14,14 v112 h-194 z"/>
+<text class="code" x="756" y="98">tas  time lat lon</text>
+<text class="code" x="756" y="118">units: K</text>
+<text class="code" x="756" y="138">bounds, attributes,</text>
+<text class="code" x="756" y="158">CMIP7 file name</text>
+<rect class="ok" x="752" y="168" width="180" height="22" rx="11"/>
+<text class="s ok-t" x="762" y="184">passes the official checker</text>
+<path class="paper" d="M744,226 h180 l14,14 v74 h-194 z"/>
+<text class="h" x="756" y="252">Run record</text>
+<text class="s" x="756" y="274">which files were read, what</text>
+<text class="s" x="756" y="292">was assumed and converted</text>
+</svg>

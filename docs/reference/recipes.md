@@ -1,0 +1,167 @@
+# Recipes
+
+A YAML file, usually `recipes.yaml`: branded name on the left, one expression on the right.
+
+```yaml
+atmos.tas.tavg-h2m-hxy-u.mon.glb: "`2t`"
+atmos.rsut.tavg-u-hxy-u.mon.glb: deaccumulate(tisr - tsr)
+ocnBgchem.intpp.tavg-u-hxy-sea.mon.glb: NPPn + NPPd
+ocnBgchem.dfe.tavg-ols-hxy-sea.mon.glb: surface_layer(DFe)
+seaIce.siconc.tavg-u-hxy-u.mon.glb: time_mean(a_ice)
+```
+
+A recipe that starts with a backtick needs quotes, because YAML doesn't allow one there.
+Explained in [Writing recipes](../using/recipes.md).
+
+## The branded name
+
+Five parts, joined by dots: `realm.variable.branding.frequency.region`.
+
+| Part | Example | What it decides |
+|---|---|---|
+| realm and variable | `ocnBgchem.intpbn` | the entry in the CMIP7 tables: units, attributes |
+| branding | `tavg-u-hxy-sea` | time method, levels, horizontal axes, where values are valid |
+| frequency | `mon` | the output's time steps, and which stream an input is read from |
+| region | `glb` | the whole grid, or the band to cut: `30S-90S` |
+
+`30S-90S` is the only band so far ([ADR 0021](../adr/0021-regions.md)). Outputs can be `1hr`,
+`3hr`, `6hr`, `day`, `mon`, `yr` or `fx` (fixed).
+
+## The language
+
+| Piece | Written | Rule |
+|---|---|---|
+| variable | `NPPn` | a key of `variables` in the [model description](model-description.md) |
+| variable from one stream | `` `NPPn@fesom_day` `` | always in backticks; only for a variable in several streams |
+| grid field | `cell_area` | one of the grid's `fields`, for fixed outputs |
+| name that isn't a plain word | `` `2t` `` | in backticks |
+| number | `12.01`, `1e-3` | has no units |
+| arithmetic | `+` `-` `*` `/`, `-x`, `( )` | nothing else: no `**`, no comparisons |
+| operation | `scale(x, factor=12.011)` | expressions by position; keyword values are numbers or text |
+
+All inputs of one recipe must be on one grid. The result must be a field: a bare number is
+refused.
+
+### Units
+
+| Expression | Units of the result |
+|---|---|
+| `a + b`, `a - b` | those of `a`; `b` is converted to them. Units that don't convert are refused. |
+| `a * b`, `a / b` | the product, the quotient |
+| `x * 1000` | those of `x`: a plain number changes values, not units |
+| an operation | see below |
+
+At the end, the result is converted to the units CMIP asks for, or the recipe is refused.
+
+### Which stream an input is read from
+
+1. The one it names: `` `NPPn@fesom_day` ``.
+2. Its only stream.
+3. The one at the output's frequency.
+
+If none of these gives exactly one stream, the recipe is refused.
+
+## Operations
+
+These eight come with mipwright. A plugin can register more, and
+`mipwright plugins` lists all of them.
+
+### `deaccumulate(x, period=None)`
+
+Turns a field summed over each model step into a rate.
+
+| Part | Meaning |
+|---|---|
+| `x` | a field with an accumulation period (`accumulated` on its stream) |
+| `period` | optional: `"1h"`, `"30min"`, `"3600s"` or `"1d"`, in place of the stream's |
+| units of the result | those of `x`, per second |
+| refuses | a field that has no period, when the recipe gives none |
+
+Fields can only be added or subtracted if they are summed over the same period.
+
+### `scale(x, factor=1.0, units="1")`
+
+Multiplies by a number that has units.
+
+| Part | Meaning |
+|---|---|
+| `x` | any field |
+| `factor` | the number |
+| `units` | its units, like `"g mol-1"` |
+| units of the result | those of `x`, times `units` |
+| refuses | a factor that isn't a number, units that aren't CF |
+
+### `time_mean(x)`
+
+The mean over each period of the output's frequency, weighted by the length of the steps. A value
+missing in one step makes its whole period missing.
+
+| Part | Meaning |
+|---|---|
+| `x` | a field with time bounds, at a finer frequency |
+| to | `3hr`, `6hr`, `day`, `mon` or `yr`, from the branded name |
+| units of the result | those of `x` |
+| refuses | instantaneous data; an output that isn't a mean; a gap or a partial period; a step that reaches into the next period; accumulated data that isn't deaccumulated first |
+
+Every input of the recipe must be inside `time_mean`, and never inside two.
+
+### `surface_layer(x)`
+
+The uppermost layer of data on depth levels, as it is.
+
+| Part | Meaning |
+|---|---|
+| `x` | a field whose levels are depths |
+| units of the result | those of `x` |
+| refuses | a field without levels, or on levels that aren't depths |
+
+### `above_surface(x, surface_pressure)`
+
+Pressure-level data where there is air. A value is missing where its level's pressure is higher
+than the surface pressure, because that is below the ground.
+
+| Part | Meaning |
+|---|---|
+| `x` | a field on pressure levels |
+| `surface_pressure` | the surface pressure at the same cells and times, in any unit of pressure |
+| units of the result | those of `x` |
+| refuses | a field without levels, or on levels that aren't pressures; a second input that isn't a pressure, or has other dimensions than `x` without its levels |
+
+A level exactly at the surface is kept. Where the surface pressure is missing, the result is too.
+
+### `wind_speed(u, v)`
+
+The speed of the wind from its two components.
+
+| Part | Meaning |
+|---|---|
+| `u`, `v` | the components, at the same cells and times |
+| units of the result | those of `u` |
+| refuses | an input that isn't a speed |
+
+### `relative_humidity(temperature, dewpoint)`
+
+Relative humidity: over water where the temperature is 0 °C or more, over ice below.
+
+| Part | Meaning |
+|---|---|
+| `temperature` | the air temperature |
+| `dewpoint` | the dew point at the same cells and times, over water at every temperature |
+| units of the result | `1`, a fraction; finishing makes it percent |
+| refuses | an input that isn't a temperature |
+
+Not cut at 100 %: below 0 °C it can be more. The two inputs have the same units, so swapping them
+is not noticed.
+
+### `specific_humidity(dewpoint, pressure)`
+
+The mass of water vapour in a mass of moist air.
+
+| Part | Meaning |
+|---|---|
+| `dewpoint` | the dew point, over water at every temperature |
+| `pressure` | the pressure at the same cells and times |
+| units of the result | `1`, a fraction |
+| refuses | a first input that isn't a temperature, a second that isn't a pressure |
+
+The formulas are in [ADR 0026](../adr/0026-wind-speed-and-humidity.md).

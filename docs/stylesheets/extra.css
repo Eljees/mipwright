@@ -1,0 +1,80 @@
+/* mipwright: site colours and the shared style of the diagrams (docs/assets/*.svg). */
+
+:root {
+  --md-primary-fg-color: #1f5f6b;
+  --md-primary-fg-color--light: #2f7f8c;
+  --md-primary-fg-color--dark: #164852;
+  --md-accent-fg-color: #c46a1b;
+}
+
+/* Diagram colours: one per owner, the same on every page. */
+:root, [data-md-color-scheme="default"] {
+  --mw-ink: #1d2327;
+  --mw-muted: #5b666e;
+  --mw-line: #8a959c;
+  --mw-paper: #ffffff;
+  --mw-model: #1f7a6d;      --mw-model-bg: #e3f2ef;     /* what the model writes */
+  --mw-recipe: #b8621b;     --mw-recipe-bg: #fbeedf;    /* the science */
+  --mw-spec: #3f51a3;       --mw-spec-bg: #e6e9f6;      /* what CMIP asks for */
+  --mw-core: #6b4c9a;       --mw-core-bg: #eee7f6;      /* axis kinds, finishing */
+  --mw-run: #4d5a63;        --mw-run-bg: #edf0f2;       /* the run file, whoever runs it */
+  --mw-ok: #2e7d32;         --mw-ok-bg: #e5f2e6;
+  --mw-stop: #b3261e;       --mw-stop-bg: #fae6e4;
+  --mw-jan: #3f51a3;        --mw-jul: #c46a1b;          /* the quick start's chart */
+}
+
+[data-md-color-scheme="slate"] {
+  --mw-ink: #e3e7ea;
+  --mw-muted: #a3adb4;
+  --mw-line: #7d8890;
+  --mw-paper: #1e2129;
+  --mw-model: #5cc4b3;      --mw-model-bg: #18332f;
+  --mw-recipe: #f0a35e;     --mw-recipe-bg: #3a2a1a;
+  --mw-spec: #9aa8f0;       --mw-spec-bg: #23284a;
+  --mw-core: #c3a6ee;       --mw-core-bg: #2f2541;
+  --mw-run: #b6c1c8;        --mw-run-bg: #2a3036;
+  --mw-ok: #7cc982;         --mw-ok-bg: #1d3320;
+  --mw-stop: #f08a82;       --mw-stop-bg: #3d1f1d;
+  --mw-jan: #7f90e8;        --mw-jul: #d98336;
+}
+
+figure.mw-figure { margin: 1.5em 0; width: 100%; max-width: 100%; }
+figure.mw-figure svg { width: 100%; height: auto; display: block; }
+figure.mw-figure figcaption { color: var(--mw-muted); font-size: 0.95em; max-width: 46em; margin: 0.6em auto 0; }
+
+svg.mw { font-family: var(--md-text-font-family, sans-serif); }
+svg.mw text { fill: var(--mw-ink); font-size: 14px; }
+svg.mw .h { font-weight: 700; font-size: 15px; }
+svg.mw .big { font-weight: 700; font-size: 20px; }
+svg.mw .s { fill: var(--mw-muted); font-size: 12.5px; }
+svg.mw .code { font-family: var(--md-code-font-family, monospace); font-size: 12.5px; }
+svg.mw .line { stroke: var(--mw-line); stroke-width: 1.6; fill: none; }
+svg.mw .dash { stroke: var(--mw-line); stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+svg.mw .arrowhead { fill: var(--mw-line); }
+svg.mw .paper { fill: var(--mw-paper); stroke: var(--mw-line); stroke-width: 1.2; }
+
+svg.mw .model  { fill: var(--mw-model-bg);  stroke: var(--mw-model);  stroke-width: 1.6; }
+svg.mw .recipe { fill: var(--mw-recipe-bg); stroke: var(--mw-recipe); stroke-width: 1.6; }
+svg.mw .spec   { fill: var(--mw-spec-bg);   stroke: var(--mw-spec);   stroke-width: 1.6; }
+svg.mw .core   { fill: var(--mw-core-bg);   stroke: var(--mw-core);   stroke-width: 1.6; }
+svg.mw .run    { fill: var(--mw-run-bg);    stroke: var(--mw-run);    stroke-width: 1.6; }
+svg.mw .ok     { fill: var(--mw-ok-bg);     stroke: var(--mw-ok);     stroke-width: 1.6; }
+svg.mw .stop   { fill: var(--mw-stop-bg);   stroke: var(--mw-stop);   stroke-width: 1.6; }
+svg.mw text.model-t  { fill: var(--mw-model); }
+svg.mw text.recipe-t { fill: var(--mw-recipe); }
+svg.mw text.spec-t   { fill: var(--mw-spec); }
+svg.mw text.core-t   { fill: var(--mw-core); }
+svg.mw text.run-t    { fill: var(--mw-run); }
+svg.mw text.ok-t     { fill: var(--mw-ok); }
+svg.mw text.stop-t   { fill: var(--mw-stop); }
+svg.mw .bar-ok  { fill: var(--mw-ok); }
+svg.mw .bar-run { fill: var(--mw-line); }
+svg.mw .s-jan { stroke: var(--mw-jan); stroke-width: 2; fill: none; }
+svg.mw .s-jul { stroke: var(--mw-jul); stroke-width: 2; fill: none; stroke-dasharray: 7 3; }
+svg.mw .grid { stroke: var(--mw-line); stroke-width: 1; opacity: 0.35; fill: none; }
+svg.mw a, svg.mw a text { text-decoration: none; }
+svg.mw a:hover rect, svg.mw a:focus rect { stroke-width: 3; }
+
+/* Wider pages, so a full-width diagram renders near its design size (960 px). */
+.md-grid { max-width: 72rem; }
+[data-md-color-scheme="slate"] { --md-typeset-a-color: #7fcbd6; }

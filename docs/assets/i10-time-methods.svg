@@ -1,0 +1,74 @@
+<svg class="mw" viewBox="0 0 960 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i10-title i10-desc">
+<title id="i10-title">Which input can make which output</title>
+<desc id="i10-desc">Columns: how the model sampled the input (mean, point, maximum, minimum, sum). Rows: what the output asks for. An input fits only the output with the same method. A mean output also takes means at a finer frequency, with time_mean in the recipe. Point, maximum and minimum outputs need input at the output&#x27;s own frequency. Every other combination is refused, among them a mean from point samples. A sum fits none of them.</desc>
+<defs><marker id="i10-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<text class="h model-t" x="232" y="24">how the model sampled the input</text>
+<text class="h spec-t" x="20" y="72">what the output asks for</text>
+<rect class="model" x="232" y="36" width="172" height="40" rx="8"/>
+<text class="h" x="318.0" y="61" text-anchor="middle">mean</text>
+<rect class="model" x="412" y="36" width="128" height="40" rx="8"/>
+<text class="h" x="476.0" y="61" text-anchor="middle">point</text>
+<rect class="model" x="548" y="36" width="128" height="40" rx="8"/>
+<text class="h" x="612.0" y="61" text-anchor="middle">maximum</text>
+<rect class="model" x="684" y="36" width="128" height="40" rx="8"/>
+<text class="h" x="748.0" y="61" text-anchor="middle">minimum</text>
+<rect class="model" x="820" y="36" width="120" height="40" rx="8"/>
+<text class="h" x="880.0" y="61" text-anchor="middle">sum</text>
+<rect class="spec" x="20" y="88" width="200" height="64" rx="8"/>
+<text class="code" x="34" y="115">time: mean</text>
+<text class="s" x="34" y="136">branding tavg</text>
+<rect class="ok" x="232" y="88" width="172" height="64" rx="8"/>
+<text class="h ok-t" x="318.0" y="115" text-anchor="middle">fits</text>
+<text class="s" x="318.0" y="136" text-anchor="middle">finer: with time_mean</text>
+<rect class="stop" x="412" y="88" width="128" height="64" rx="8"/>
+<text class="s" x="476.0" y="125" text-anchor="middle">refused</text>
+<rect class="stop" x="548" y="88" width="128" height="64" rx="8"/>
+<text class="s" x="612.0" y="125" text-anchor="middle">refused</text>
+<rect class="stop" x="684" y="88" width="128" height="64" rx="8"/>
+<text class="s" x="748.0" y="125" text-anchor="middle">refused</text>
+<rect class="stop" x="820" y="88" width="120" height="64" rx="8"/>
+<text class="s" x="880.0" y="125" text-anchor="middle">refused</text>
+<rect class="spec" x="20" y="162" width="200" height="64" rx="8"/>
+<text class="code" x="34" y="189">time: point</text>
+<text class="s" x="34" y="210">branding tpt</text>
+<rect class="stop" x="232" y="162" width="172" height="64" rx="8"/>
+<text class="s" x="318.0" y="199" text-anchor="middle">refused</text>
+<rect class="ok" x="412" y="162" width="128" height="64" rx="8"/>
+<text class="h ok-t" x="476.0" y="189" text-anchor="middle">fits</text>
+<text class="s" x="476.0" y="210" text-anchor="middle">same frequency</text>
+<rect class="stop" x="548" y="162" width="128" height="64" rx="8"/>
+<text class="s" x="612.0" y="199" text-anchor="middle">refused</text>
+<rect class="stop" x="684" y="162" width="128" height="64" rx="8"/>
+<text class="s" x="748.0" y="199" text-anchor="middle">refused</text>
+<rect class="stop" x="820" y="162" width="120" height="64" rx="8"/>
+<text class="s" x="880.0" y="199" text-anchor="middle">refused</text>
+<rect class="spec" x="20" y="236" width="200" height="64" rx="8"/>
+<text class="code" x="34" y="263">time: maximum</text>
+<text class="s" x="34" y="284">branding tmax</text>
+<rect class="stop" x="232" y="236" width="172" height="64" rx="8"/>
+<text class="s" x="318.0" y="273" text-anchor="middle">refused</text>
+<rect class="stop" x="412" y="236" width="128" height="64" rx="8"/>
+<text class="s" x="476.0" y="273" text-anchor="middle">refused</text>
+<rect class="ok" x="548" y="236" width="128" height="64" rx="8"/>
+<text class="h ok-t" x="612.0" y="263" text-anchor="middle">fits</text>
+<text class="s" x="612.0" y="284" text-anchor="middle">same frequency</text>
+<rect class="stop" x="684" y="236" width="128" height="64" rx="8"/>
+<text class="s" x="748.0" y="273" text-anchor="middle">refused</text>
+<rect class="stop" x="820" y="236" width="120" height="64" rx="8"/>
+<text class="s" x="880.0" y="273" text-anchor="middle">refused</text>
+<rect class="spec" x="20" y="310" width="200" height="64" rx="8"/>
+<text class="code" x="34" y="337">time: minimum</text>
+<text class="s" x="34" y="358">branding tmin</text>
+<rect class="stop" x="232" y="310" width="172" height="64" rx="8"/>
+<text class="s" x="318.0" y="347" text-anchor="middle">refused</text>
+<rect class="stop" x="412" y="310" width="128" height="64" rx="8"/>
+<text class="s" x="476.0" y="347" text-anchor="middle">refused</text>
+<rect class="stop" x="548" y="310" width="128" height="64" rx="8"/>
+<text class="s" x="612.0" y="347" text-anchor="middle">refused</text>
+<rect class="ok" x="684" y="310" width="128" height="64" rx="8"/>
+<text class="h ok-t" x="748.0" y="337" text-anchor="middle">fits</text>
+<text class="s" x="748.0" y="358" text-anchor="middle">same frequency</text>
+<rect class="stop" x="820" y="310" width="120" height="64" rx="8"/>
+<text class="s" x="880.0" y="347" text-anchor="middle">refused</text>
+<text class="s" x="20" y="404">finer: the input comes more often than the output, like daily means for a monthly output</text>
+</svg>

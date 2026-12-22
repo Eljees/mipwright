@@ -1,0 +1,3 @@
+# CMIP7 output: how it is made from the model's variables
+atmos.tas.tavg-h2m-hxy-u.mon.glb: "`2t`"
+atmos.rsut.tavg-u-hxy-u.mon.glb: deaccumulate(tisr - tsr)

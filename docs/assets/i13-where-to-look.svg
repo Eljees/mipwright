@@ -1,0 +1,56 @@
+<svg class="mw" viewBox="0 0 960 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i13-title i13-desc">
+<title id="i13-title">The bracket of a problem says where to look</title>
+<desc id="i13-desc">Seven brackets. [recipe]: a name, an operation, units that don't add up or don't convert, a stream to name or a time_mean to add; look in recipes.yaml. [finish]: a check on the finished output failed, on an axis, its bounds or a region; the check's name says which, then look at model.yaml or the reader. [spec]: CMIP7 has no such output; look at the branded name. [edge]: the run's identity, years, --only, or a file that is already there; look in run.yaml or the command line. [model]: files missing or short, units, time steps or time methods; look at the files, then model.yaml. [canonical]: the reader returned something out of form; look at the reader. [plugin]: a model, reader or kind that isn't installed or doesn't load; run mipwright plugins.</desc>
+<text class="s" x="20" y="22">bracket</text>
+<text class="s" x="190" y="22">what it is about</text>
+<text class="s" x="640" y="22">where to look</text>
+<!-- recipe -->
+<rect class="recipe" x="20" y="34" width="150" height="44" rx="8"/>
+<text class="code recipe-t" x="36" y="61">[recipe]</text>
+<text x="190" y="53">a name, an operation, units that don't add up or</text>
+<text x="190" y="71">convert, a stream to name, a time_mean to add</text>
+<text class="code recipe-t" x="640" y="53">recipes.yaml</text>
+<text class="s" x="640" y="71">the scientist</text>
+<!-- finish -->
+<rect class="core" x="20" y="88" width="150" height="44" rx="8"/>
+<text class="code core-t" x="36" y="115">[finish]</text>
+<text x="190" y="107">a check on the finished output failed:</text>
+<text x="190" y="125">an axis, its bounds, a region</text>
+<text class="code core-t" x="640" y="107">the check's name</text>
+<text class="s" x="640" y="125">then model.yaml or the reader</text>
+<!-- spec -->
+<rect class="spec" x="20" y="142" width="150" height="44" rx="8"/>
+<text class="code spec-t" x="36" y="169">[spec]</text>
+<text x="190" y="161">CMIP7 has no such output: variable, branding,</text>
+<text x="190" y="179">frequency or region</text>
+<text class="code spec-t" x="640" y="161">the branded name</text>
+<text class="s" x="640" y="179">in recipes.yaml or --only</text>
+<!-- edge -->
+<rect class="run" x="20" y="196" width="150" height="44" rx="8"/>
+<text class="code run-t" x="36" y="223">[edge]</text>
+<text x="190" y="215">the run's identity, years, --only, a file that is</text>
+<text x="190" y="233">already there</text>
+<text class="code run-t" x="640" y="215">run.yaml</text>
+<text class="s" x="640" y="233">or the command line</text>
+<!-- model -->
+<rect class="model" x="20" y="250" width="150" height="44" rx="8"/>
+<text class="code model-t" x="36" y="277">[model]</text>
+<text x="190" y="269">files missing or short, units, time steps,</text>
+<text x="190" y="287">how a field was sampled in time</text>
+<text class="code model-t" x="640" y="269">the files, then model.yaml</text>
+<text class="s" x="640" y="287">the model expert</text>
+<!-- canonical -->
+<rect class="model" x="20" y="304" width="150" height="44" rx="8"/>
+<text class="code model-t" x="36" y="331">[canonical]</text>
+<text x="190" y="323">the reader returned data out of form</text>
+<text class="code model-t" x="640" y="323">the reader</text>
+<text class="s" x="640" y="341">the model expert</text>
+<!-- plugin -->
+<rect class="core" x="20" y="358" width="150" height="44" rx="8"/>
+<text class="code core-t" x="36" y="385">[plugin]</text>
+<text x="190" y="377">a model, reader, grid provider or kind that isn't</text>
+<text x="190" y="395">installed, or doesn't load</text>
+<text class="code core-t" x="640" y="377">mipwright plugins</text>
+<text class="s" x="640" y="395">the installed packages</text>
+<line class="dash" x1="620" y1="34" x2="620" y2="402"/>
+</svg>

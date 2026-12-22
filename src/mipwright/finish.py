@@ -1,0 +1,194 @@
+"""Finishing: the fixed sequence from a canonical recipe result to the CMOR output (ADR 0003).
+
+The same for every variable, driven only by the spec and its axes' kinds:
+
+1. the result must be canonical, with exactly one data variable;
+2. every dimension of the data belongs to an axis of the spec (no leftover ``level``);
+   the canonical support variables (bounds, cell corners) come along for the kinds;
+3. the variable gets the spec's name, and its values the spec's units (``units.conversion``);
+4. each axis's kind finishes its axis, in spec order; a support variable none used is an error;
+   then only the cells in the spec's region are kept (``mipwright.region``, ADR 0021);
+5. dimensions in CF order: T, Z, Y, X by their ``axis`` attribute;
+6. the variable's attributes and encoding come from the spec, nothing from the model; its
+   ``coordinates`` lists every non-dimension coordinate (CF);
+7. every check runs (each kind's and the variable's own); failures are reported together.
+
+``check`` runs step 7 alone, for a file read back after writing.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import numpy as np
+import xarray as xr
+
+from mipwright import canonical, region
+from mipwright.errors import MipwrightError
+from mipwright.findings import CheckResult
+from mipwright.kinds import BNDS, AxisKind
+from mipwright.spec import VariableSpec
+from mipwright.units import conversion
+
+DTYPE = "float32"
+_AXIS_ORDER = {"T": 0, "Z": 1, "Y": 2, "X": 3}
+
+
+@dataclass(frozen=True)
+class Finished:
+    """The output dataset and the result of every check on it."""
+
+    dataset: xr.Dataset
+    results: tuple[CheckResult, ...]
+
+
+def finish(result: xr.Dataset, spec: VariableSpec, kinds: Mapping[str, AxisKind]) -> Finished:
+    """Finish a canonical recipe result for ``spec``; ``kinds`` are the registered kinds."""
+    _require_kinds(spec, kinds)
+    found = canonical.problems(result)
+    names = canonical.data_variables(result)
+    if len(names) != 1:
+        found.append(f"one data variable expected, found {len(names)}: {', '.join(names)}")
+    if found:
+        raise MipwrightError(
+            "recipe", f"{spec.name}: the recipe result isn't canonical", tuple(found)
+        )
+    (name,) = names
+    _require_axes_for_dims(result[name], spec, kinds)
+
+    source_units = result[name].attrs["units"]
+    convert = conversion(source_units, spec.units, layer="finish", what=spec.out_name)
+    keep = [name, *(v for v in canonical.SUPPORT if v in result)]
+    ds = result[keep].rename({name: spec.out_name})
+    ds[spec.out_name] = convert.apply(ds[spec.out_name])
+
+    for axis in spec.axes:
+        ds = kinds[axis.kind].finish(ds, spec, axis)
+    # each support variable must be used (renamed or dropped) by a kind, never written under
+    # its canonical name (ADR 0009)
+    left = [v for v in canonical.SUPPORT if v in ds.variables]
+    if left:
+        used_by = ", ".join(sorted({a.kind for a in spec.axes}))
+        raise MipwrightError(
+            "finish",
+            f"{spec.name}: no axis kind ({used_by}) used {', '.join(left)}",
+        )
+    ds = region.cut(ds, spec.region, what=spec.name)
+
+    var = ds[spec.out_name]
+    order = sorted(var.dims, key=lambda d: _AXIS_ORDER.get(ds[d].attrs.get("axis", ""), 4))
+    var = var.transpose(*order).astype(DTYPE)
+    var.attrs = variable_attrs(spec)
+    fill = _fill(spec)
+    var.encoding = {"dtype": DTYPE, "_FillValue": fill, "coordinates": _coordinates(ds, var)}
+    if fill is not None:
+        var.encoding["missing_value"] = fill  # CMIP7 wants both
+    ds = ds.copy()  # new attrs and encoding dicts: never change the caller's variables
+    ds[spec.out_name] = var
+    for other in ds.variables:
+        if other != spec.out_name:
+            ds[other].encoding.update({"_FillValue": None, "coordinates": None})
+    ds.attrs = {}
+
+    results = check(ds, spec, kinds)
+    failed = [f"{r.name}: {m}" for r in results if r.status == "fail" for m in r.messages]
+    if failed:
+        raise MipwrightError("finish", f"{spec.name}: {len(failed)} check(s) failed", tuple(failed))
+    return Finished(ds, results)
+
+
+def variable_attrs(spec: VariableSpec) -> dict[str, str]:
+    """The output variable's attributes, all from the spec, in a fixed order."""
+    attrs = {
+        "standard_name": spec.standard_name,
+        "long_name": spec.long_name,
+        "comment": spec.comment,
+        "units": spec.units,
+        "cell_methods": spec.cell_methods,
+        "cell_measures": spec.cell_measures,
+        "positive": spec.positive,
+    }
+    return {k: v for k, v in attrs.items() if v}
+
+
+def check(
+    ds: xr.Dataset, spec: VariableSpec, kinds: Mapping[str, AxisKind]
+) -> tuple[CheckResult, ...]:
+    """Every check for ``spec`` on ``ds``: the variable's own, then each axis's kind's."""
+    _require_kinds(spec, kinds)
+    results = [_variable(ds, spec), _dimensions(ds, spec, kinds), region.check(ds, spec.region)]
+    for axis in spec.axes:
+        results += [c(ds, spec, axis) for c in kinds[axis.kind].checks()]
+    return tuple(results)
+
+
+def _require_kinds(spec: VariableSpec, kinds: Mapping[str, AxisKind]) -> None:
+    unknown = sorted({a.kind for a in spec.axes} - kinds.keys())
+    if unknown:
+        raise MipwrightError(
+            "spec",
+            f"{spec.name}: no registered kind {', '.join(map(repr, unknown))}; "
+            f"registered: {', '.join(sorted(kinds))}",
+        )
+
+
+def _require_axes_for_dims(
+    var: xr.DataArray, spec: VariableSpec, kinds: Mapping[str, AxisKind]
+) -> None:
+    covered = {d for a in spec.axes for d in kinds[a.kind].canonical_dims}
+    extra = sorted(str(d) for d in var.dims if d not in covered)
+    missing = sorted(
+        {d for a in spec.axes for d in kinds[a.kind].canonical_dims} - {str(d) for d in var.dims}
+    )
+    problems = [f"the data has dimension {d!r} and the spec no axis for it" for d in extra]
+    problems += [f"the spec needs dimension {d!r} and the data has none" for d in missing]
+    if problems:
+        raise MipwrightError("finish", f"{spec.name}: data and spec don't match", tuple(problems))
+
+
+def _fill(spec: VariableSpec) -> np.float32 | None:
+    return None if spec.missing_value is None else np.float32(spec.missing_value)
+
+
+def _coordinates(ds: xr.Dataset, var: xr.DataArray) -> str | None:
+    """The variable's ``coordinates`` (CF): every coordinate of it that is not a dimension
+    coordinate, sorted. Scalars (``height``) and auxiliary ones (``latitude`` on ``i``)."""
+    names = sorted(
+        str(n) for n, c in ds.coords.items() if n not in ds.dims and set(c.dims) <= set(var.dims)
+    )
+    return " ".join(names) or None
+
+
+def _variable(ds: xr.Dataset, spec: VariableSpec) -> CheckResult:
+    name = "variable.attrs"
+    if spec.out_name not in ds:
+        return CheckResult.failed(name, f"no variable {spec.out_name!r}")
+    var = ds[spec.out_name]
+    found = []
+    for key, want in variable_attrs(spec).items():
+        if var.attrs.get(key) != want:
+            found.append(f"{key} is {var.attrs.get(key)!r}, expected {want!r}")
+    if var.dtype != np.dtype(DTYPE):
+        found.append(f"dtype {var.dtype}, expected {DTYPE}")
+    for key in ("_FillValue", "missing_value"):
+        fill = var.encoding.get(key, var.attrs.get(key))
+        if spec.missing_value is not None and (
+            fill is None or float(fill) != np.float32(spec.missing_value)
+        ):
+            found.append(f"{key} {fill!r}, expected {spec.missing_value:g}")
+    return CheckResult.from_problems(name, found)
+
+
+def _dimensions(ds: xr.Dataset, spec: VariableSpec, kinds: Mapping[str, AxisKind]) -> CheckResult:
+    name = "variable.dimensions"
+    if spec.out_name not in ds:
+        return CheckResult.failed(name, f"no variable {spec.out_name!r}")
+    dims = [str(d) for d in ds[spec.out_name].dims]
+    found = []
+    for d in dims:
+        if d not in ds.coords and d != BNDS:
+            found.append(f"dimension {d!r} has no coordinate")
+    letters = [ds[d].attrs.get("axis", "") for d in dims if d in ds.coords]
+    ranks = [_AXIS_ORDER.get(x, 4) for x in letters]
+    if ranks != sorted(ranks):
+        found.append(f"dimensions {dims} are not in T, Z, Y, X order")
+    return CheckResult.from_problems(name, found)

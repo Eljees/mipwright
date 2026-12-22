@@ -1,0 +1,419 @@
+# When mipwright says no
+
+mipwright would rather stop than write a file that is quietly wrong. Each refusal says what it
+found, names the part at fault in brackets, and lists every problem of its kind at once. This
+page collects the ones you are most likely to meet, stage by stage, with what to do about each.
+Where a refusal comes from a design decision, the decision record explains why.
+
+The messages below are real. Long paths are shortened to `...`.
+
+## recipe
+
+The recipe is parsed against the model's variables and the known operations. No file is opened.
+
+**A name the model doesn't have.** A close match is suggested, otherwise all names are listed:
+
+```text
+[recipe] 'NPPn + NNPd': 1 problem
+  - no input 'NNPd'; did you mean 'NPPd'?
+```
+
+**An operation that doesn't exist, or syntax a recipe doesn't allow:**
+
+```text
+[recipe] 'max(`2t`)': 1 problem
+  - no operation 'max'; operations: above_surface, deaccumulate, relative_humidity, scale, specific_humidity, surface_layer, time_mean, wind_speed
+[recipe] 'NPPn ** 2': 1 problem
+  - not allowed in a recipe: 'NPPn ** 2'
+```
+
+A recipe is one expression of names, numbers, `+ - * /` and operations
+([ADR 0004](../adr/0004-recipes-are-expressions.md)). An operation a model needs can be added
+by a plugin.
+
+**Units that can't be added:**
+
+```text
+[recipe] 'tisr + `2t`': 1 problem
+  - tisr + `2t`: can't add 'K' to 'J m-2'
+```
+
+Usually a wrong variable. Units come from the inputs and each operation
+([ADR 0008](../adr/0008-operation-units-and-accumulation.md)).
+
+**Part of a recipe inside `time_mean`, part outside:**
+
+```text
+[recipe] 'time_mean(NPPn) + NPPd': 1 problem
+  - NPPd: outside time_mean, on the input's time axis; put every input inside time_mean
+```
+
+Write `time_mean(NPPn + NPPd)` ([ADR 0017](../adr/0017-time-mean-in-recipes.md)).
+
+**No stream to read from:**
+
+```text
+[recipe] NPPn: in streams fesom_mon (mon), fesom_day (day), none at the output's frequency yr; name one in the recipe, in backticks: `NPPn@fesom_mon`
+```
+
+Name the stream, and average it if it is finer than the output: `` time_mean(`NPPn@fesom_mon`) ``.
+A stream the variable isn't in is refused too
+([ADR 0020](../adr/0020-streams.md); see [Writing recipes](recipes.md#which-stream-an-input-is-read-from)).
+
+## spec
+
+What CMIP7 asks for the output, from its branded name.
+
+```text
+  spec     failed
+    [spec] atmos.tas.tavg-h2m-hxy-u.mon.gbl: 1 problem
+    region 'gbl' is not a CMIP7 region (glb, 30S-90S, nh, sh, ata, grl)
+```
+
+A branded name has five parts, `realm.variable.branding.frequency.region`, and each must be one
+CMIP7 knows. Check the name against the data request. A wrong name in the recipes file is a
+wrong name everywhere: fix it there.
+
+## identity and the run file
+
+The run file is checked when it is loaded, before any output, with every problem listed:
+
+```text
+[edge] .../bad.yaml: problems in the run file
+  - selct: unknown key (known: model, recipes, identity, input, output, select, cmip)
+  - input.years: [1851, 1850], expected [first, last]
+  - identity.parent: esm-hist has a parent (esm-piControl); describe the branch
+```
+
+Names are checked against the CMIP7 vocabularies:
+
+```text
+  - identity.institution_id: 'AWl' is not a CMIP7 institution
+```
+
+**An activity that isn't the experiment's.** Each experiment belongs to one activity
+([ADR 0023](../adr/0023-rules-taken-from-cmor.md)):
+
+```text
+  - identity.activity_id: esm-hist belongs to CMIP, not ScenarioMIP
+```
+
+Write the activity the message names, or check that `experiment_id` is the one you ran.
+
+**A parent for an experiment that has none:**
+
+```text
+  - identity.parent: piControl-spinup has no parent in CMIP7; remove it
+```
+
+Delete the `parent` section, often left over from a copied run file.
+
+The `identity` stage of each output then builds its path and global attributes and checks those
+too. See [The run file](run-file.md).
+
+### Vocabulary and tables
+
+The run file's `cmip` section, or its absence, decides which CMOR tables and which CMIP7
+vocabulary the run uses ([ADR 0024](../adr/0024-choosing-table-and-vocabulary-versions.md)). That
+is settled while the file is loaded, before the identity, which can only be checked against a
+vocabulary. If one of the two can't be used, neither is chosen and the run stops.
+
+**The vocabulary and the descriptions aren't installed.** This is what a new setup sees when
+`versions install` was skipped:
+
+```text
+[edge] .../run.yaml: problems in the run file
+  - cmip.tables: the descriptions for tables DR-1.2.2.6-v1.0.1 can't be used (dreq_descriptions.json is missing); run: mipwright versions install
+  - cmip.vocabulary: cmip7 vocabulary 2.5.11 is not installed; run: mipwright versions install
+```
+
+Run the command in the messages, where there is network. The descriptions are the texts the data
+request has for each output. They aren't part of mipwright, because the data request states no
+licence. A version the run file names is never
+replaced by another one:
+
+```text
+  - cmip.vocabulary: cmip7 vocabulary 2.5.99 is not installed; run: mipwright versions install 2.5.99
+```
+
+**The tables aren't installed.** Only one release comes with mipwright. Any other has to be
+installed once:
+
+```text
+  - cmip.tables: tables DR-1.2.2.5-v1.0.1 are not installed; run: mipwright versions install DR-1.2.2.5-v1.0.1
+```
+
+**The installed tables were changed.** mipwright compares them with their checksums whenever a run
+uses them, so an edited or incomplete copy can't slip into your files:
+
+```text
+  - cmip.tables: the installed tables DR-1.2.2.5-v1.0.2 are damaged (CMIP7_atmos.json is not as it was installed); run: mipwright versions install DR-1.2.2.5-v1.0.2
+```
+
+The command puts the release back as it was published.
+
+**The vocabulary is installed without its universe**, the second database each vocabulary is
+built with:
+
+```text
+  - cmip.vocabulary: cmip7 vocabulary 2.5.12 is installed without its universe (3.4.15); run: mipwright versions install 2.5.12
+```
+
+The same command fetches the part that is missing.
+
+**Something `cmip` can't say:** an unknown key, or `latest` or anything else that isn't a full
+version.
+
+```text
+  - cmip.universe: unknown key (known: tables, vocabulary)
+  - cmip.tables: 'DR-1.3' is not a fixed version like DR-1.2.2.6-v1.0.1; mipwright versions update writes the newest versions' numbers into the run file
+  - cmip.vocabulary: 'latest' is not a fixed version like 2.5.11; mipwright versions update writes the newest versions' numbers into the run file
+```
+
+The universe follows from the vocabulary, so there is nothing to set for it. For the newest
+tables and vocabulary, run [`mipwright versions update`](run-file.md#tables-and-vocabulary-versions).
+
+**Tables this mipwright can't read.** This one comes from `versions install`, not from a run:
+
+```console
+$ mipwright versions install DR-1.2.2.3-v1.0.5
+... downloading tables DR-1.2.2.3-v1.0.5
+[spec] tables DR-1.2.2.3-v1.0.5 have a layout this mipwright can't read
+  - CMIP7_coordinate.json: 'climatology' is a bool, not a str (time2 and 2 more)
+```
+
+Releases before `DR-1.2.2.3-v1.0.6` are laid out differently, and mipwright would misread them.
+Nothing is installed. Use that release or a later one. If a later one is refused, it needs a
+newer mipwright.
+
+**A second version in one process.** The command line loads one run file, so you only meet
+this when you drive mipwright from Python and load run files that name different versions:
+
+```text
+  - cmip.tables: already using tables DR-1.2.2.6-v1.0.1, one process can't use DR-1.2.2.5-v1.0.2 as well; run them separately
+  - cmip.vocabulary: already using cmip7 2.5.11, one process can't use cmip7 2.5.12 as well; run them separately
+```
+
+Give each combination of versions its own process.
+
+## files
+
+Every file the output needs, for every year of the run. All missing files are listed, not only
+the first:
+
+```text
+  files    failed
+    [model] atmos.rsut.tavg-u-hxy-u.mon.glb: 1 input file(s) missing
+    .../outdata/oifs/atm_remapped_1m_tsr_1851-1851.nc
+```
+
+Copy the file, or check `input.directory` and `input.years`. If the files are there under
+another name, the model description's file pattern is wrong: that is for the plugin's author.
+
+## read
+
+The model's reader opens the files. The common refusals here are about units:
+
+```text
+  read     failed
+    [model] DIC: units '[mmol/m3]' are not CF (brackets); write a units_correction in the model description
+```
+
+A model that writes units mipwright can't read, or writes none, needs a correction or a
+declaration in its description, with a reason. A correction names the units it expects to find.
+When a new model version writes something else, the correction no longer matches and is
+refused, so it can be checked ([ADR 0006](../adr/0006-units.md)).
+
+**A calendar the model description doesn't expect:**
+
+```text
+  read     failed
+    [model] atmos.tas.tavg-h2m-hxy-u.mon.glb: the model description says calendar 'noleap', the files 'gregorian'
+```
+
+One of the two is wrong. Find out which calendar the model ran with. If it's the one in the
+files, correct `calendar` in the model description. If the files name it wrongly, the reader has
+to set the right one.
+
+**The run file doesn't say where a grid's files are:**
+
+```text
+  read     failed
+    [edge] grid 'core3': the run file doesn't say where the mesh is; add input.grids: {core3: <folder with fesom.mesh.diag.nc>}
+```
+
+Add it to the run file. For FESOM it is the `meshpath` of the run's `namelist.config`.
+
+## years
+
+The data must cover the run from its first day to its last:
+
+```text
+  years    failed
+    [model] atmos.tas.tavg-h2m-hxy-u.mon.glb: the data doesn't cover the run (1850-1851; time bounds): missing files?
+    ends 1851-10-01, before 1852-01-01
+```
+
+A year cut short, or a file missing at the start or end of the span: either the data isn't
+complete yet, or the span is wrong. For a test on part of a year, set `input.months`.
+
+Snapshots have no time bounds, so their stamps are compared. A model may stamp a snapshot at either
+end of a time step. That is why the first and the last one may be up to one step away from the ends
+of the run, and no more. When one may be missing at the start, `diagnose` and the run record
+say so ([`assumed_start`](records.md#assumptions-in-the-open)):
+
+```text
+  years    failed
+    [model] atmos.tas.tpt-h2m-hxy-u.3hr.glb: the data doesn't cover the run (1850-1850; time stamps, no bounds): missing files?
+    ends 1850-02-01, more than one step (3 h) before 1851-01-01
+```
+
+## time
+
+How each input was sampled in time must fit what the output asks for
+([ADR 0015](../adr/0015-time-methods.md)).
+
+**A mean from snapshots.** A `tavg` output can't be made from instantaneous samples
+([ADR 0022](../adr/0022-no-means-from-point-samples.md)):
+
+```text
+  time     failed
+    [model] atmos.tas.tavg-h2m-hxy-u.mon.glb: the output is a time mean ('area: time: mean'); inputs sampled otherwise can't make it (a mean is not made from instantaneous samples (ADR 0022): have the model write means, or use the output's point (tpt) version if the data request has one)
+    2t: point (file)
+```
+
+**Snapshots with time bounds.** Bounds mean each value stands for an interval, which a snapshot
+doesn't:
+
+```text
+  time     failed
+    [model] atmos.tas.tavg-h2m-hxy-u.mon.glb: point (instantaneous) inputs with time bounds: the reader treats them as means
+    2t
+```
+
+Either the method or the reader is wrong. Both are for the plugin's author.
+
+**The file and the model description disagree** on the method (`the file says time method
+'maximum', the model description 'mean'`). One of them is wrong, and only a person can say which.
+
+**An input at another frequency than the output.** Daily input for a monthly output needs
+`time_mean`, and the refusal writes the recipe for you:
+
+```text
+  time     failed
+    [recipe] seaIce.siconc.tavg-u-hxy-u.mon.glb: the output is mon, its input comes more often; average it in the recipe: time_mean(a_ice)
+    a_ice: stream fesom_ice_day is day
+```
+
+Monthly input can't make a daily output at all; read a stream at the output's frequency.
+
+**A maximum, minimum or snapshot from finer input.** `time_mean` only makes means, so a monthly
+maximum can't be made from daily maxima. With or without `time_mean`, the output is refused:
+
+```text
+  time     failed
+    [recipe] atmos.tas.tmax-h2m-hxy-u.mon.glb: the output is a time maximum ('area: mean time: maximum'); time_mean can't make it; read a mon stream of time method maximum, without time_mean
+```
+
+Have the model write the maximum at the output's frequency
+([Time methods](../concepts/time-methods.md)).
+
+**Time steps that don't fit the stream.** A stream declared monthly whose steps aren't a month
+long is refused, with how many steps are off and by how much. Usually a stream pointing at the
+wrong files.
+
+**A time mean over a gap.** `time_mean` refuses a period its input doesn't cover from start to
+end, and lists the first ones:
+
+```text
+[recipe] time_mean(a_ice): the input doesn't cover each mon
+  - the input doesn't cover each mon from start to end (gap or partial mon): 1850-03: steps from 1850-03-01 00:00:00 to 1850-03-02 00:00:00
+```
+
+## units
+
+The recipe's units must convert to the table's. This runs before any value is computed:
+
+```text
+  units    failed
+    [recipe] rsut: can't convert 'J m-2' to 'W m-2' (energy per area is not power per area: J m-2 is missing a time division)
+```
+
+Here `deaccumulate` is missing. If the inputs' units are wrong instead, the read stage's notes
+show where they came from.
+
+## finish
+
+The result is evaluated, every axis is finished by its kind, and every check runs. By now the
+recipe, the units and the time steps have been checked, so a failed check here is rarer. It
+names itself: `[finish] <output>: 1 check(s) failed`, then the check and what it found. A check
+names an axis (`regular_xy.bounds`, `time.bounds`) or the variable (`variable.attrs`), and the
+fix is usually in what the model description or the reader say about that axis. For a region, a band
+with no cell in it is refused here too ([ADR 0021](../adr/0021-regions.md)).
+
+Three of these checks are for things CMOR would refuse or quietly correct
+([ADR 0023](../adr/0023-rules-taken-from-cmor.md)). The values come from the model's files as the
+reader passes them on, so the fix is in the files or the reader.
+
+**A calendar CMIP doesn't take:**
+
+```text
+  finish   failed
+    [finish] atmos.tas.tavg-h2m-hxy-u.mon.glb: 1 check(s) failed
+    time.attrs: time: calendar 'all_leap' is not one CMIP takes (standard, proleptic_gregorian, noleap, 365_day, julian, 360_day)
+```
+
+The calendar is a fact about the model run. If the files name it wrongly, the reader has to set
+the right one.
+
+**Longitude cells that cover more than a circle:**
+
+```text
+  finish   failed
+    [finish] atmos.tas.tavg-h2m-hxy-u.mon.glb: 1 check(s) failed
+    regular_xy.bounds: lon_bnds: cells span 420 degrees, more than a circle
+```
+
+The cells are made from the longitudes of the data, so look at those: unevenly spaced longitudes
+can do this.
+
+**A time that isn't in the middle of its bounds:**
+
+```text
+  finish   failed
+    [finish] atmos.tas.tavg-h2m-hxy-u.mon.glb: 1 check(s) failed
+    time.middle: time: 24 time(s) not in the middle of their bounds, e.g. 1850-01-21T12:00:00.000000000 is 5 days off; the reader must give the middle
+```
+
+mipwright doesn't move the time there itself, because this often means wrong bounds or a stamp
+at the end of the interval, and only the reader knows which.
+
+One more is about regular grids that don't go all the way round.
+
+**A region across 0° E:**
+
+```text
+  finish   failed
+    [finish] atmos.tas.tavg-h2m-hxy-u.mon.glb: 1 check(s) failed
+    regular_xy.bounds: lon: a region across 0 E, whose 301.5 degree gap the bounds of its neighbours would fill
+```
+
+Longitudes are written from 0 to 360, so such a region falls into two pieces, one at each end of
+the axis. The cells at the gap would get bounds that reach across it. mipwright can't write this
+region on a regular grid yet.
+
+## write (run only)
+
+```text
+[edge] .../tas_tavg-h2m-hxy-u_mon_glb_g271_AWI-ESM3-5-2-cc-LR_esm-hist_r1i1p1f1_185001-185112.nc exists; refusing to overwrite it
+```
+
+Remove the file, or write a new version ([Files and records](records.md#nothing-is-overwritten)).
+A written file that fails its checks on disk is removed, and the error lists every failed check.
+
+```text
+[edge] can't write .../tas_tavg-h2m-hxy-u_mon_glb_g271_AWI-ESM3-5-2-cc-LR_esm-hist_r1i1p1f1_185001-185112.nc: NetCDF: HDF error; either the output can't be stored (disk full, quota?) or an input file is damaged
+```
+
+The model's values are read while the output is written, and netCDF gives the same error for a
+full disk and for a damaged input file. Look at the free space and your quota first.

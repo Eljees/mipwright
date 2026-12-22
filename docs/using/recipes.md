@@ -1,0 +1,198 @@
+---
+hide:
+  - toc
+---
+
+# Writing recipes
+
+A recipe says how one CMIP7 output is made from the model's variables. It is one line in
+`recipes.yaml`: the output's branded name, then an expression.
+
+```yaml
+atmos.tas.tavg-h2m-hxy-u.mon.glb: "`2t`"
+atmos.rsut.tavg-u-hxy-u.mon.glb: deaccumulate(tisr - tsr)
+ocnBgchem.phyc.tavg-ol-hxy-sea.mon.glb: PhyC + DiaC
+ocnBgchem.fgco2.tavg-u-hxy-sea.mon.glb: scale(CO2f, factor=12.011, units="g mol-1")
+ocnBgchem.dfe.tavg-ols-hxy-sea.mon.glb: surface_layer(DFe)
+seaIce.siconc.tavg-u-hxy-u.mon.glb: time_mean(a_ice)
+```
+
+That is all a recipe holds: the science. It never says the output's name, units, bounds,
+attributes or file name. Those come from the CMIP7 tables, through the branded name. A region is
+the same: `ocnBgchem.intpbn.tavg-u-hxy-sea.mon.30S-90S` is cut to south of 30°S because its name
+ends in `30S-90S`, while its recipe, `NNAn + NNAd`, is the same as it would be for the globe.
+
+## The language
+
+A recipe is a small expression, and only these pieces are allowed:
+
+| piece | example |
+|---|---|
+| a model variable, by its name in the model description | `DIC` |
+| a name that doesn't start with a letter, in backticks | `` `2t` `` |
+| a variable from a given stream | `` `NPPn@fesom_day` `` |
+| numbers, `+ - * /`, a leading minus, brackets | `-(a + b) / 2` |
+| an operation, with variables or expressions, and keywords that are numbers or text | `scale(CO2f, factor=12.011, units="g mol-1")` |
+
+Anything else is refused at once, with every problem in the recipe listed, and a close match
+when there is one:
+
+```text
+[recipe] 'NPPn + NNPd': 1 problem
+  - no input 'NNPd'; did you mean 'NPPd'?
+[recipe] 'max(`2t`)': 1 problem
+  - no operation 'max'; operations: above_surface, deaccumulate, relative_humidity, scale, specific_humidity, surface_layer, time_mean, wind_speed
+[recipe] 'NPPn ** 2': 1 problem
+  - not allowed in a recipe: 'NPPn ** 2'
+```
+
+## Eight operations
+
+mipwright comes with eight. A plugin can add more (they are registered under
+`mipwright.operations`, like the built-in ones).
+
+**`deaccumulate(x)`** turns a field summed over each model step into a rate per second. The
+model description says how long the step is (`accumulated: 1h` on the stream), so the recipe
+doesn't. `period="6h"` overrides it for one recipe. Two accumulated fields can only be added or
+subtracted if they were summed over the same period.
+
+**`scale(x, factor=..., units=...)`** multiplies by a number that has units, such as carbon's
+molar mass in `fgco2` (12.011 g mol-1, to turn mol of carbon into grams). A plain number needs no
+operation: `x * 1000`.
+
+**`time_mean(x)`** averages over each period of the output's frequency: a month for `mon`, a
+day for `day`, six hours from midnight for `6hr`. The period comes from the branded name, so the recipe doesn't
+say it. It is only for outputs that are means ([Time methods](../concepts/time-methods.md) says
+why). Steps are weighted by their length. A gap or a partial month is refused, not averaged
+over. Every input must be inside the `time_mean`: `time_mean(NPPn) + NPPd` would add a monthly
+axis to a daily one, so it is refused.
+
+**`surface_layer(x)`** takes the uppermost layer of data on depth levels, as it is: no
+interpolation to a depth, no integral. It is for the ocean's surface outputs (branding `ols`),
+when the model writes only full-depth fields.
+
+**`above_surface(x, surface_pressure)`** leaves out what is below the ground. On pressure levels,
+CMIP7 asks for values where there is air, but many models fill the levels inside mountains with
+extrapolated values. `above_surface(ta, sp)` compares each level with the surface pressure, cell
+by cell and step by step. On snapshots that is exact. On a monthly mean, with the monthly mean
+surface pressure, it is approximate: where the ground was above the level for part of the month,
+the mean already contains extrapolated values ([ADR 0025](../adr/0025-below-the-ground.md)).
+
+**`wind_speed(u, v)`**, **`relative_humidity(temperature, dewpoint)`** and
+**`specific_humidity(dewpoint, pressure)`** work out what a model doesn't write. For a mean, put
+them inside: `time_mean(wind_speed(u, v))` is the mean of the speeds, while the speed of the mean
+wind is too low wherever the wind turns. Relative humidity is over ice below 0 °C, as CMIP asks,
+and can be above 100 % there. Both humidities take a dew point over water at every temperature,
+which is the usual convention, but check it for your model
+([ADR 0026](../adr/0026-wind-speed-and-humidity.md)).
+
+## Units flow up
+
+You never write units in a recipe. mipwright works them out from the inputs' units, through
+each operation, before reading any value. Then it checks that the result can become the units
+the CMIP7 table asks for.
+
+<figure class="mw-figure">
+--8<-- "i7-recipe-units.svg"
+<figcaption><code>rsut</code>'s recipe, from the bottom up. The inputs' units come from the
+files (or the model description, where the files are wrong). The result has to convert to the
+table's units, or the output stops before any value is computed.</figcaption>
+</figure>
+
+`+` and `-` need units that fit together (`mmol m-3` and `mol m-3` do: the right side is
+converted to the left's). `*` and `/` combine units. A plain number has none.
+
+So `PhyC + DiaC` is in `mmol m-3`, and the finish stage converts it to the table's `mol m-3`.
+`scale(CO2f, factor=12.011, units="g mol-1")` takes `CO2f`'s `mmol m-2 d-1` to grams of carbon
+per m² and day, and the finish stage converts that to the table's `kg m-2 s-1`. Getting the
+science wrong in a way the units can see is caught, as on the right of the picture. Getting it
+wrong in a way they can't see (a wrong sign, a factor of 2) is not. That is what the review lists
+are for ([Files and records](records.md)).
+
+## Which stream an input is read from
+
+A model often writes the same variable more than once: monthly means and daily means of net
+primary production, say. In the model description, each set of files is a *stream*, with its
+own frequency, and a variable lists the streams it is in. A recipe names the variable, and
+mipwright chooses the stream.
+
+<figure class="mw-figure">
+--8<-- "i9-stream-choice.svg"
+<figcaption>Three questions, in order, for each input. The first answer that fits decides.
+When none does, the recipe names the stream itself.</figcaption>
+</figure>
+
+The recipe stage says what it chose and why. For `NPPn + NPPd`, the same recipe gives a monthly
+and a daily output:
+
+```text
+ok   ocnBgchem.intpp.tavg-u-hxy-sea.mon.glb
+  recipe   ok
+    note: NPPd: stream fesom_mon (the output's frequency)
+    note: NPPn: stream fesom_mon (the output's frequency)
+  ...
+ok   ocnBgchem.intpp.tavg-u-hxy-sea.day.glb
+  recipe   ok
+    note: NPPd: stream fesom_day (the output's frequency)
+    note: NPPn: stream fesom_day (the output's frequency)
+```
+
+When none of a variable's streams is at the output's frequency, mipwright doesn't pick one for
+you. For a yearly output from `NPPn`:
+
+```text
+[recipe] NPPn: in streams fesom_mon (mon), fesom_day (day), none at the output's frequency yr; name one in the recipe, in backticks: `NPPn@fesom_mon`
+```
+
+### No quiet averaging
+
+mipwright never averages a finer stream behind the recipe's back. FESOM writes sea-ice
+concentration daily only, so a monthly `siconc` needs `time_mean`. Without it, the time stage
+stops the output and says what to write:
+
+```text
+FAIL seaIce.siconc.tavg-u-hxy-u.mon.glb
+  ...
+  time     failed
+    [recipe] seaIce.siconc.tavg-u-hxy-u.mon.glb: the output is mon, its input comes more often; average it in the recipe: time_mean(a_ice)
+    a_ice: stream fesom_ice_day is day
+```
+
+An input that comes less often than the output (monthly files for a daily output) is refused
+the same way: no recipe can make daily values from monthly ones.
+
+With `time_mean(a_ice)`, the time stage says what the mean will be made of:
+
+```text
+  time     ok
+    note: a_ice: steps day (stream fesom_ice_day, time bounds)
+    note: a_ice: mean (file)
+    note: time_mean: 24 mon periods from 730 input steps, 1850-01-01 until 1852-01-01
+```
+
+You can also average on purpose when a coarser stream exists. To build monthly net primary
+production from the daily files rather than the monthly ones, name the stream:
+
+```yaml
+ocnBgchem.intpp.tavg-u-hxy-sea.mon.glb: time_mean(`NPPn@fesom_day` + `NPPd@fesom_day`)
+```
+
+```text
+  recipe   ok
+    note: NPPd@fesom_day: stream fesom_day (named in the recipe)
+    note: NPPn@fesom_day: stream fesom_day (named in the recipe)
+```
+
+## What a recipe can't fix
+
+Some things are not the recipe's to say, and writing them into a recipe won't work:
+
+- **How a field was sampled in time.** A monthly mean (`tavg`) can't be made from
+  instantaneous samples. If the model wrote snapshots, the time stage refuses
+  ([ADR 0022](../adr/0022-no-means-from-point-samples.md)). Have the model write means, or use
+  the output's `tpt` version if the data request has one.
+- **Units the model writes wrongly.** `[mmol/m3]` is fixed once, in the model description, with
+  the reason, and not in every recipe that reads it.
+- **Signs.** A recipe can flip a sign (`-x`), but whether it should is a fact about the model.
+  The plugin's sign review lists every output whose table fixes a direction
+  ([4. Recipes and reviews](../plugin/recipes.md#signs)).

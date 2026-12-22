@@ -1,0 +1,513 @@
+"""Writing finished output: identity, global attributes, CMIP7 paths, and a checked, atomic write.
+
+``write`` puts the file under a temporary name next to its final one, reads it back, runs every
+check of the spec again plus esgvoc's global-attribute validation on what was written, and only
+then renames it. A file that fails is removed and the error lists every problem.
+
+>>> ident = Identity.from_mapping({
+...     "activity_id": "CMIP", "institution_id": "AWI", "source_id": "AWI-ESM3-5-2-cc-LR",
+...     "experiment_id": "esm-hist", "variant_label": "r1i1p1f1",
+...     "nominal_resolution": "100 km", "license_id": "CC-BY-4.0",
+...     "parent": {"variant_label": "r1i1p1f1", "time_units": "days since 1850-01-01",
+...                "branch_time_in_parent": 0, "branch_time_in_child": 0},
+... })
+>>> ident.parent.experiment_id
+'esm-piControl'
+"""
+
+import errno
+import math
+import os
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from math import isfinite
+from pathlib import Path
+from typing import Any
+
+import dask
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from mipwright.errors import MipwrightError
+from mipwright.finish import check
+from mipwright.kinds import AxisKind
+from mipwright.spec import VariableSpec, tables, vocab
+
+MIP_ERA = "CMIP7"
+TRACKING_PREFIX = "hdl:21.14107/"
+COMPLEVEL = 1
+MIN_CHUNK_BYTES = 4 * 1024 * 1024
+MAX_CHUNKS = 64
+"""Chunks per variable that netCDF-4 indexes in one node, before the data (FILE004a)."""
+_NO_HARD_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+# The vocabulary's pattern, in its parts: an initialization may be a year and month (i196011a).
+_VARIANT = re.compile(r"^(r\d+)(i(?:\d{6}[abcde]?|\d+))(p\d+)(f\d+)$")
+_MINUTE = "{:04d}{:02d}{:02d}{:02d}{:02d}"
+_TIME_RANGE = {
+    "yr": "{:04d}",
+    "mon": "{:04d}{:02d}",
+    "day": "{:04d}{:02d}{:02d}",
+    "6hr": _MINUTE,
+    "3hr": _MINUTE,
+    "1hr": _MINUTE,
+}
+
+
+@dataclass(frozen=True)
+class Parent:
+    """The parent run. ``activity_id``, ``experiment_id`` and ``mip_era`` come from the
+    vocabulary (the experiment's parent), the rest from the run file."""
+
+    activity_id: str
+    experiment_id: str
+    mip_era: str
+    source_id: str
+    variant_label: str
+    time_units: str
+    branch_time_in_parent: float
+    branch_time_in_child: float
+
+
+@dataclass(frozen=True)
+class Identity:
+    """Who made the data and in which run: the same for every file of a run."""
+
+    activity_id: str
+    institution_id: str
+    source_id: str
+    experiment_id: str
+    variant_label: str
+    nominal_resolution: str
+    license_id: str
+    parent: Parent | None = None
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> Identity:
+        """From the run file's ``identity`` section; every problem at once, checked against the
+        CMIP7 vocabularies."""
+        fields = (
+            "activity_id",
+            "institution_id",
+            "source_id",
+            "experiment_id",
+            "variant_label",
+            "nominal_resolution",
+            "license_id",
+        )
+        collections = (
+            "activity",
+            "institution",
+            "source",
+            "experiment",
+            "variant_label",
+            "nominal_resolution",
+            "license",
+        )
+        problems = [
+            f"identity.{k}: unknown key"
+            for k in sorted(data, key=str)
+            if k not in (*fields, "parent")
+        ]
+        got: dict[str, str] = {}
+        for key, collection in zip(fields, collections, strict=True):
+            if key not in data:
+                problems.append(f"identity.{key}: missing")
+                continue
+            got[key] = str(data[key])
+            if collection == "variant_label":
+                if not _VARIANT.match(got[key]):
+                    problems.append(f"identity.{key}: {got[key]!r} is not r<n>i<n>p<n>f<n>")
+            else:
+                problems += vocab.check(collection, got[key], f"identity.{key}")
+        if "activity_id" in got and "experiment_id" in got:
+            activity = vocab.activity(got["experiment_id"])
+            known = got["activity_id"] in vocab.terms("activity")
+            if known and activity is not None and got["activity_id"] != activity:
+                problems.append(
+                    f"identity.activity_id: {got['experiment_id']} belongs to {activity}, "
+                    f"not {got['activity_id']}"
+                )
+        parent = None
+        expected = vocab.parent(got["experiment_id"]) if "experiment_id" in got else None
+        given = data.get("parent")
+        experiments = vocab.terms("experiment")
+        if expected is not None and not isinstance(given, Mapping):
+            problems.append(
+                f"identity.parent: {got['experiment_id']} has a parent "
+                f"({expected[1]}); describe the branch"
+            )
+        elif expected is None and given is not None and got.get("experiment_id") in experiments:
+            problems.append(
+                f"identity.parent: {got['experiment_id']} has no parent in CMIP7; remove it"
+            )
+        elif expected is not None and isinstance(given, Mapping):
+            need = ("variant_label", "time_units", "branch_time_in_parent", "branch_time_in_child")
+            problems += [f"identity.parent.{k}: missing" for k in need if k not in given]
+            problems += _parent_problems(given, (*need, "source_id"))
+            if not problems:
+                parent = Parent(
+                    activity_id=expected[0],
+                    experiment_id=expected[1],
+                    mip_era=expected[2],
+                    source_id=str(given.get("source_id", got.get("source_id", ""))),
+                    variant_label=str(given["variant_label"]),
+                    time_units=str(given["time_units"]),
+                    branch_time_in_parent=float(given["branch_time_in_parent"]),
+                    branch_time_in_child=float(given["branch_time_in_child"]),
+                )
+        if problems:
+            raise MipwrightError("edge", "run identity: problems", tuple(problems))
+        return cls(**got, parent=parent)
+
+
+def _parent_problems(given: Mapping[str, Any], known: Sequence[str]) -> list[str]:
+    """What is wrong with the values under ``identity.parent``."""
+    where = "identity.parent"
+    problems = [f"{where}.{k}: unknown key" for k in sorted(given, key=str) if k not in known]
+    if "source_id" in given:
+        problems += vocab.check("source", str(given["source_id"]), f"{where}.source_id")
+    for key, attribute, like in (
+        ("variant_label", "parent_variant_label", "r<n>i<n>p<n>f<n>"),
+        ("time_units", "parent_time_units", "like days since 1850-01-01"),
+    ):
+        if key in given and not vocab.fits(attribute, str(given[key])):
+            problems.append(f"{where}.{key}: {given[key]!r} is not {like}")
+    for key in ("branch_time_in_parent", "branch_time_in_child"):
+        value = given.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(value):
+            problems.append(f"{where}.{key}: {value!r} is not a number")
+    return problems
+
+
+@dataclass(frozen=True)
+class GridIdentity:
+    """What the files say about the grid: its CMIP7 label and, optionally, a description."""
+
+    label: str
+    description: str | None = None
+
+
+def time_range(ds: xr.Dataset, frequency: str) -> str | None:
+    """``185001-185112`` for monthly data, ``18500101-18500131`` daily, ``1850-1851`` yearly,
+    ``185001010030-185001312330`` for 1hr, 3hr and 6hr: the first and last time stamp, to the
+    nearest minute. None for fixed fields (``fx``, no time), whose file names have no time range."""
+    if "time" not in ds.dims:
+        if frequency != "fx":
+            raise MipwrightError("edge", f"no time in the data, but frequency {frequency!r}")
+        return None
+    if frequency not in _TIME_RANGE:
+        raise MipwrightError("edge", f"no file time range for frequency {frequency!r}")
+    values = ds["time"].values[[0, -1]]
+    first, last = (pd.Timestamp(t) if isinstance(t, np.datetime64) else t for t in values)
+    fmt = _TIME_RANGE[frequency]
+    if fmt == _MINUTE:
+        half = timedelta(seconds=30)  # the format cuts at the minute, so this rounds
+        first, last = first + half, last + half
+    return "-".join(fmt.format(t.year, t.month, t.day, t.hour, t.minute) for t in (first, last))
+
+
+def _parts(spec: VariableSpec) -> dict[str, str]:
+    """The pieces of a branded name:
+    ``realm.variable.temporal-vertical-horizontal-area.frequency.region``."""
+    realm, _out, branding, _frequency, region = spec.name.split(".")
+    temporal, vertical, horizontal, area = branding.split("-")
+    return {
+        "realm": realm,
+        "branding": branding,
+        "temporal": temporal,
+        "vertical": vertical,
+        "horizontal": horizontal,
+        "area": area,
+        "region": region,
+    }
+
+
+def global_attributes(
+    spec: VariableSpec,
+    identity: Identity,
+    grid: GridIdentity,
+    *,
+    tracking_id: str,
+    creation_date: datetime,
+) -> dict[str, str | float]:
+    """The global attributes of one output file."""
+    parts = _parts(spec)
+    match = _VARIANT.match(identity.variant_label)
+    assert match is not None  # Identity checked it
+    r, i, p, f = match.groups()
+    header = tables.header(parts["realm"])
+    attrs: dict[str, str | float] = {
+        "Conventions": header["Conventions"],
+        "activity_id": identity.activity_id,
+        "area_label": parts["area"],
+        "branded_variable": f"{spec.out_name}_{parts['branding']}",
+        "branding_suffix": parts["branding"],
+        "creation_date": creation_date.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "data_specs_version": vocab.single("data_specs_version"),
+        "drs_specs": vocab.single("drs_specs"),
+        "experiment_id": identity.experiment_id,
+        "forcing_index": f,
+        "frequency": spec.frequency,
+        "grid_label": grid.label,
+        "horizontal_label": parts["horizontal"],
+        "initialization_index": i,
+        "institution_id": identity.institution_id,
+        "license_id": identity.license_id,
+        "mip_era": MIP_ERA,
+        "nominal_resolution": identity.nominal_resolution,
+        "physics_index": p,
+        "product": header["product"],
+        "realization_index": r,
+        "realm": spec.realm or parts["realm"],
+        "region": parts["region"],
+        "source_id": identity.source_id,
+        "temporal_label": parts["temporal"],
+        "tracking_id": tracking_id,
+        "variable_id": spec.out_name,
+        "variant_label": identity.variant_label,
+        "vertical_label": parts["vertical"],
+    }
+    if identity.parent is not None:
+        p_ = identity.parent
+        attrs |= {
+            "branch_time_in_child": p_.branch_time_in_child,
+            "branch_time_in_parent": p_.branch_time_in_parent,
+            "parent_activity_id": p_.activity_id,
+            "parent_experiment_id": p_.experiment_id,
+            "parent_mip_era": p_.mip_era,
+            "parent_source_id": p_.source_id,
+            "parent_time_units": p_.time_units,
+            "parent_variant_label": p_.variant_label,
+        }
+    if grid.description:
+        attrs["grid"] = grid.description
+    if spec.cell_measures:
+        # CF: variables named in cell_measures that are not in this file (areacella is
+        # published once per grid, not with every variable).
+        attrs["external_variables"] = " ".join(spec.cell_measures.split()[1::2])
+    return attrs
+
+
+def path(
+    spec: VariableSpec,
+    identity: Identity,
+    grid: GridIdentity,
+    *,
+    time_range: str | None,
+    version: str,
+) -> Path:
+    """Directory and file name by the CMIP7 DRS; ``version`` like ``v20261220``."""
+    parts = _parts(spec)
+    mapping = {
+        "drs_specs": vocab.single("drs_specs"),
+        "mip_era": MIP_ERA,
+        "activity": identity.activity_id,
+        "institution": identity.institution_id,
+        "source": identity.source_id,
+        "experiment": identity.experiment_id,
+        "variant_label": identity.variant_label,
+        "region": parts["region"],
+        "frequency": spec.frequency,
+        "variable": spec.out_name,
+        "branding_suffix": parts["branding"],
+        "grid_label": grid.label,
+        "directory_date": version,
+    }
+    directory = vocab.drs("directory", mapping)
+    name = vocab.drs("file_name", mapping | ({"time_range": time_range} if time_range else {}))
+    return Path(directory) / name
+
+
+def chunks(shape: tuple[int, ...], itemsize: int) -> tuple[int, ...]:
+    """Whole time steps per chunk, at least ``MIN_CHUNK_BYTES`` uncompressed (or all of them),
+    and at most ``MAX_CHUNKS`` chunks.
+
+    CMIP7's internal packing rules (official checker): a chunk of at least 4 MiB (FILE004d), and
+    the chunk index before the data (FILE004a). netCDF-4's index node holds 64 chunks; the 65th
+    adds a node after data already written, so more chunks fragment the index (365 daily steps of
+    CORE3 siconc in chunks of 5: 73 chunks, FILE004a failed; Levante 2026-12-20). Netcdf's
+    default chunking with compression also made writes slow (Levante 2026-12-14).
+
+    >>> chunks((24, 192, 400), 4)  # 300 KB per step
+    (14, 192, 400)
+    >>> chunks((12, 192, 400), 4)  # fewer steps than a chunk needs: one chunk
+    (12, 192, 400)
+    >>> chunks((365, 220509), 4)  # 882 KB per step: 5 steps would make 73 chunks
+    (6, 220509)
+    """
+    step = math.prod(shape[1:]) * itemsize
+    steps = max(1, math.ceil(MIN_CHUNK_BYTES / step), math.ceil(shape[0] / MAX_CHUNKS))
+    return (min(shape[0], steps), *shape[1:])
+
+
+def write(
+    ds: xr.Dataset,
+    spec: VariableSpec,
+    identity: Identity,
+    grid: GridIdentity,
+    kinds: Mapping[str, AxisKind],
+    *,
+    root: Path,
+    version: str,
+    overwrite: bool = False,
+    now: datetime | None = None,
+) -> Path:
+    """Write finished ``ds`` under ``root``; returns the file's path. Checked after writing."""
+    target = Path(root) / path(
+        spec, identity, grid, time_range=time_range(ds, spec.frequency), version=version
+    )
+    if target.exists() and not overwrite:
+        raise _exists(target)
+    out = ds.copy()
+    out.attrs = global_attributes(
+        spec,
+        identity,
+        grid,
+        tracking_id=TRACKING_PREFIX + str(uuid.uuid4()),
+        creation_date=now or datetime.now(UTC),
+    )
+    var = out[spec.out_name]
+    var.encoding |= {
+        "zlib": True,
+        "complevel": COMPLEVEL,
+        "shuffle": True,
+        "chunksizes": chunks(var.shape, var.dtype.itemsize),
+    }
+    if var.chunks is not None:  # dask: write each file chunk once, in one piece
+        out[spec.out_name] = var.chunk(dict(zip(var.dims, var.encoding["chunksizes"], strict=True)))
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise MipwrightError("edge", f"can't make the output folder: {err}") from err
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    placed = False
+    try:
+        _to_netcdf(out, spec.out_name, temporary)
+        problems = file_problems(temporary, spec, kinds)
+        if problems:
+            raise MipwrightError(
+                "edge", f"{target.name}: the written file fails its checks", tuple(problems)
+            )
+        _place(temporary, target, overwrite=overwrite)
+        placed = True
+        _discard(temporary)
+    except BaseException as err:  # an interrupt too: the caller gets no path to keep a record of
+        if placed:
+            target.unlink(missing_ok=True)
+        _discard(temporary)
+        if not isinstance(err, OSError | RuntimeError):
+            raise
+        if (failed := _write_error(err, temporary, target)) is None:
+            raise
+        raise failed from err
+    return target
+
+
+def _discard(temporary: Path) -> None:
+    """Remove the temporary file if it can be: a hidden file left behind is no reason to fail an
+    output that is in place, or to hide why one failed."""
+    with suppress(OSError):
+        temporary.unlink(missing_ok=True)
+
+
+def _exists(target: Path) -> MipwrightError:
+    return MipwrightError("edge", f"{target} exists; refusing to overwrite it")
+
+
+def _place(temporary: Path, target: Path, *, overwrite: bool) -> None:
+    """Give the checked file its name in one step. Without ``overwrite`` this fails when the name
+    is taken: another run may have written the same output since the first look."""
+    if overwrite:
+        os.replace(temporary, target)
+        return
+    try:
+        os.link(temporary, target)
+    except FileExistsError:
+        raise _exists(target) from None
+    except OSError as err:
+        if err.errno not in _NO_HARD_LINKS:
+            raise
+        try:  # a file system without hard links: take the name first, then fill it
+            target.touch(exist_ok=False)
+        except FileExistsError:
+            raise _exists(target) from None
+        try:
+            os.replace(temporary, target)
+        except BaseException:  # an empty file must not keep the name
+            target.unlink(missing_ok=True)
+            raise
+
+
+def _write_error(err: Exception, temporary: Path, target: Path) -> MipwrightError | None:
+    """What a failed write means, or None when it is not the output's. Lazy inputs are read while
+    the output is written, and netCDF says ``HDF error`` for a full disk and for a damaged input
+    alike, so that one names both."""
+    if isinstance(err, OSError):
+        named = {
+            os.path.abspath(os.fsdecode(f))
+            for f in (err.filename, err.filename2)
+            if isinstance(f, str | bytes)
+        }
+        ours = {os.path.abspath(f) for f in (temporary, target)}  # xarray opens it without ".."
+        if named & ours or err.errno in (errno.ENOSPC, errno.EDQUOT):
+            return MipwrightError("edge", f"can't write {target}: {err}")
+        if named:
+            return None
+    if not str(err).startswith("NetCDF: ") and "[Errno -" not in str(err):
+        return None
+    return MipwrightError(
+        "edge",
+        f"can't write {target}: {err}; either the output can't be stored (disk full, quota?) or "
+        "an input file is damaged",
+    )
+
+
+def _to_netcdf(ds: xr.Dataset, name: str, file: Path) -> None:
+    """Write ``ds``; a dask variable ``name`` goes first, on its own.
+
+    xarray writes dask data after every other variable. By then HDF5 has freed space early in
+    the file, and a chunk that compresses well (a field of missing values) lands there, before
+    the variable's chunk index: the official checker's FILE004a (consolidated metadata) fails.
+    Writing the data first leaves no such space.
+
+    dask computes one chunk at a time (synchronous scheduler): netCDF writes are serialised by a
+    lock anyway, and with threads every chunk is computed at once and waits for the lock. On
+    Levante 10 years of CORE3 dissic peaked at 16.7 GB with threads, 1.3 GB synchronous, in the
+    same time (2026-12-20).
+    """
+    if ds[name].chunks is None:
+        ds.to_netcdf(file, engine="netcdf4", format="NETCDF4")
+        return
+    alone = ds[[name]].drop_vars(list(ds[[name]].coords))
+    alone.attrs = {}
+    with dask.config.set(scheduler="synchronous"):
+        alone.to_netcdf(file, engine="netcdf4", format="NETCDF4")
+    # The rest as plain variables: else xarray lists the coordinates in a global attribute
+    # (the data variable has its own ``coordinates`` already).
+    rest = ds.drop_vars(name).reset_coords()
+    rest.to_netcdf(file, mode="a", engine="netcdf4", format="NETCDF4")
+
+
+def file_problems(file: Path, spec: VariableSpec, kinds: Mapping[str, AxisKind]) -> list[str]:
+    """Every check of ``spec`` and esgvoc's attribute validation on a written file."""
+    with xr.open_dataset(file, engine="netcdf4") as ds:
+        found = [
+            f"{r.name}: {m}"
+            for r in check(ds, spec, kinds)
+            if r.status == "fail"
+            for m in r.messages
+        ]
+        var = ds[spec.out_name]
+        sizes = tuple(var.encoding.get("chunksizes") or ())
+        if sizes and sizes != var.shape and math.prod(sizes) * var.dtype.itemsize < MIN_CHUNK_BYTES:
+            found.append(
+                f"file.chunks: {spec.out_name} chunks {sizes} are under {MIN_CHUNK_BYTES} B "
+                "and not the whole variable"
+            )
+        found += [f"global attributes: {p}" for p in vocab.attribute_problems(ds.attrs)]
+    return found

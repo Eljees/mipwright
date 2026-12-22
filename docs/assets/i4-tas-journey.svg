@@ -1,0 +1,107 @@
+<svg class="mw" viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i4-title i4-desc">
+<title id="i4-title">tas in the model's file, in the canonical form and in the CMIP7 file</title>
+<desc id="i4-desc">Three columns. The model's file: variable 2t, time_counter in seconds since 1845-01-01 with time_counter_bounds and time_centered, float32 lat and lon, no height, units K, XIOS attributes, one file per year. The reader makes the canonical form: 2t, time with time_bounds, time_centered dropped, lat and lon, units K from the file, time_method mean from online_operation average, other attributes dropped, two years joined lazily. Finishing and writing make the CMIP7 file: tas, time in days since 1850-01-01 with time_bnds and calendar proleptic_gregorian, lat and lon as doubles with bounds, a scalar height of 2 m, units K, attributes from the CMIP tables, one file for the run with its global attributes.</desc>
+<defs><marker id="i4-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+
+<!-- column headers -->
+<rect class="model" x="150" y="16" width="250" height="54" rx="8"/>
+<text class="h model-t" x="164" y="40">the model's file</text>
+<text class="s" x="164" y="58">as XIOS wrote it</text>
+<rect class="core" x="420" y="16" width="250" height="54" rx="8"/>
+<text class="h core-t" x="434" y="40">canonical form</text>
+<text class="s" x="434" y="58">what the reader gives the core</text>
+<rect class="spec" x="690" y="16" width="250" height="54" rx="8"/>
+<text class="h spec-t" x="704" y="40">the CMIP7 file</text>
+<text class="s" x="704" y="58">as the CMIP tables ask</text>
+<path class="line" d="M402,43 H418" marker-end="url(#i4-arrow)"/>
+<path class="line" d="M672,43 H688" marker-end="url(#i4-arrow)"/>
+<text class="s model-t" x="164" y="88">the reader (model expert) →</text>
+<text class="s core-t" x="434" y="88">finish + write (core, from the spec) →</text>
+
+<!-- row rules -->
+<g class="rules">
+<path class="dash" d="M20,100 H940"/>
+<path class="dash" d="M20,150 H940"/>
+<path class="dash" d="M20,236 H940"/>
+<path class="dash" d="M20,304 H940"/>
+<path class="dash" d="M20,354 H940"/>
+<path class="dash" d="M20,404 H940"/>
+<path class="dash" d="M20,490 H940"/>
+<path class="dash" d="M20,584 H940"/>
+</g>
+
+<!-- row labels -->
+<text class="h" x="20" y="130">name</text>
+<text class="h" x="20" y="180">time</text>
+<text class="h" x="20" y="266">plane</text>
+<text class="h" x="20" y="334">height</text>
+<text class="h" x="20" y="384">units</text>
+<text class="h" x="20" y="434">attributes</text>
+<text class="h" x="20" y="520">files</text>
+
+<!-- name -->
+<text class="code" x="164" y="130">2t</text>
+<text class="code" x="434" y="130">2t</text>
+<text class="code h spec-t" x="704" y="130">tas</text>
+<text class="s" x="740" y="130">(the table's out_name)</text>
+
+<!-- time -->
+<text class="code" x="164" y="174">time_counter</text>
+<text class="code" x="164" y="192">time_counter_bounds</text>
+<text class="code" x="164" y="210">time_centered</text>
+<text class="s" x="164" y="228">seconds since 1845-01-01</text>
+<text class="code core-t" x="434" y="174">time</text>
+<text class="code core-t" x="434" y="192">time_bounds</text>
+<text class="s" x="434" y="210"><tspan class="code">time_centered</tspan>: dropped</text>
+<text class="s" x="434" y="228">calendar kept: gregorian</text>
+<text class="code" x="704" y="174">time</text>
+<text class="code spec-t" x="704" y="192">time_bnds</text>
+<text class="s spec-t" x="704" y="210">days since 1850-01-01</text>
+<text class="s spec-t" x="704" y="228">calendar proleptic_gregorian</text>
+
+<!-- plane -->
+<text class="code" x="164" y="262">lat, lon</text>
+<text class="s" x="164" y="280">float32 centres</text>
+<text class="code" x="434" y="262">lat, lon</text>
+<text class="s" x="434" y="280">layout: regular</text>
+<text class="code" x="704" y="262">lat, lon</text>
+<text class="s spec-t" x="704" y="280">doubles, sorted, lon in [0, 360)</text>
+<text class="code spec-t" x="704" y="298">lat_bnds, lon_bnds</text>
+
+<!-- height -->
+<text class="s" x="164" y="334">none</text>
+<text class="s" x="434" y="334">none</text>
+<text class="code spec-t" x="704" y="334">height = 2 m</text>
+<text class="s" x="814" y="334">a scalar, no dimension</text>
+
+<!-- units -->
+<text class="code" x="164" y="384">K</text>
+<text class="code" x="434" y="384">K</text>
+<text class="s" x="460" y="384">from the file</text>
+<text class="code" x="704" y="384">K</text>
+<text class="s" x="730" y="384">converted: × 1, + 0</text>
+
+<!-- attributes -->
+<text class="code" x="164" y="430">online_operation: average</text>
+<text class="code" x="164" y="448">cell_methods, interval_*</text>
+<text class="s" x="164" y="466">XIOS's own</text>
+<text class="code core-t" x="434" y="430">time_method: mean</text>
+<text class="s" x="434" y="448">the rest dropped: the output</text>
+<text class="s" x="434" y="466">gets nothing from the model</text>
+<text class="code spec-t" x="704" y="430">standard_name: air_temperature</text>
+<text class="code spec-t" x="704" y="448">cell_methods: area: time: mean</text>
+<text class="s" x="704" y="466">long_name, comment, cell_measures,</text>
+<text class="s" x="704" y="482">fill values: all from the tables</text>
+
+<!-- files -->
+<text class="s" x="164" y="516">one per year:</text>
+<text class="code" x="164" y="534">atm_remapped_1m_2t_1850-1850.nc</text>
+<text class="code" x="164" y="552">atm_remapped_1m_2t_1851-1851.nc</text>
+<text class="s" x="434" y="516">both years joined, lazily:</text>
+<text class="s" x="434" y="534">one month per chunk, no values</text>
+<text class="s" x="434" y="552">read until the file is written</text>
+<text class="s" x="704" y="516">one file for the run:</text>
+<text class="code spec-t" x="704" y="534">tas_tavg-h2m-hxy-u_mon_glb_g271_</text>
+<text class="code spec-t" x="704" y="552">…_r1i1p1f1_185001-185112.nc</text>
+<text class="s" x="704" y="572">+ global attributes from the run file</text>
+</svg>

@@ -1,0 +1,481 @@
+"""XIOS-like files for tests, laid out like AWI-ESM3's esm-hist OpenIFS output (headers read on
+Levante, 2026-12-20): names, dimensions, time_centered, XIOS attributes, positive "up" levels."""
+
+import awiesm3
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from mipwright.model import ModelVariable
+from mipwright.recipe import Recipe
+
+MODEL = awiesm3.model()
+
+PLEV19 = [
+    100000.0,
+    92500.0,
+    85000.0,
+    70000.0,
+    60000.0,
+    50000.0,
+    40000.0,
+    30000.0,
+    25000.0,
+    20000.0,
+    15000.0,
+    10000.0,
+    7000.0,
+    5000.0,
+    3000.0,
+    2000.0,
+    1000.0,
+    500.0,
+    100.0,
+]
+ORIGIN = pd.Timestamp("1845-01-01")
+TIME_ATTRS = {
+    "standard_name": "time",
+    "long_name": "Time axis",
+    "calendar": "gregorian",
+    "units": "seconds since 1845-01-01 00:00:00",
+    "time_origin": "1845-01-01 00:00:00",
+}
+XIOS_ATTRS = {
+    "online_operation": "average",
+    "cell_methods": "time: mean (interval: 3600 s)",
+    "interval_operation": "1 month",
+    "interval_write": "1 month",
+}
+
+
+def xios(
+    name,
+    units,
+    *,
+    year=1850,
+    levels=None,
+    value=280.0,
+    grid=(4, 8),
+    hours=None,
+    month=1,
+    instant=False,
+):
+    """One XIOS file's dataset, undecoded, as the real files are laid out (small grid): the
+    year's monthly means or, with ``hours``, one ``month`` every so many hours. ``instant``:
+    snapshots stamped at the end of each step, with ``time_instant`` and bounds of no width, like
+    the real ``atmos_1h_pt_*`` and ``atmos_3h_pt_*`` (Levante, 2026-12-22)."""
+    starts = pd.date_range(f"{year}-01-01", periods=13, freq="MS")
+    if hours is not None:
+        starts = pd.date_range(starts[month - 1], starts[month], freq=f"{hours}h")
+    steps = len(starts) - 1
+    edges = np.array([(t - ORIGIN).total_seconds() for t in starts])
+    bounds = np.stack([edges[:-1], edges[1:]], axis=1)
+    mid = bounds.mean(axis=1)
+    nlat, nlon = grid  # the real files: (192, 400), g271
+    lat = np.linspace(-89.53125, 89.53125, nlat, dtype="float32")
+    lon = (0.45 + 360.0 / nlon * np.arange(nlon)).astype("float32")  # one full circle
+    dims, shape = ("time_counter", "lat", "lon"), (steps, nlat, nlon)
+    coords = {
+        "lat": ("lat", lat, {"axis": "Y", "standard_name": "latitude", "units": "degrees_north"}),
+        "lon": ("lon", lon, {"axis": "X", "standard_name": "longitude", "units": "degrees_east"}),
+        "time_counter": (
+            "time_counter",
+            mid,
+            {**TIME_ATTRS, "axis": "T", "bounds": "time_counter_bounds"},
+        ),
+        "time_centered": ("time_counter", mid, {**TIME_ATTRS, "bounds": "time_centered_bounds"}),
+    }
+    if levels is not None:
+        dims, shape = (
+            ("time_counter", "pressure_levels", "lat", "lon"),
+            (steps, len(levels), nlat, nlon),
+        )
+        coords["pressure_levels"] = (
+            "pressure_levels",
+            np.array(levels, "float32"),
+            {"units": "Pa", "positive": "up"},
+        )
+    attrs = {"standard_name": "x", "units": units, **XIOS_ATTRS, "coordinates": "time_centered"}
+    if units is None:
+        del attrs["units"]
+    data = np.full(shape, value, "float32")
+    ds = xr.Dataset({name: (dims, data, attrs)}, coords=coords)
+    ds["time_counter_bounds"] = (("time_counter", "axis_nbounds"), bounds)
+    ds["time_centered_bounds"] = (("time_counter", "axis_nbounds"), bounds)
+    ds[name].encoding = {"_FillValue": np.float32(1e20)}
+    if instant:
+        ds = as_snapshots(ds, name, edges[1:])
+    return xr.decode_cf(ds)
+
+
+def as_snapshots(ds: xr.Dataset, name: str, stamps: np.ndarray) -> xr.Dataset:
+    """``ds`` with ``name`` as XIOS writes ``instant``: ``time_instant`` for ``time_centered``,
+    and both times' bounds equal to the stamp."""
+    ds = ds.rename(time_centered="time_instant", time_centered_bounds="time_instant_bounds")
+    ds["time_instant"].attrs["bounds"] = "time_instant_bounds"
+    others = ds[name].attrs["coordinates"].removeprefix("time_centered")
+    ds[name].attrs |= {
+        "online_operation": "instant",
+        "cell_methods": "time: point",
+        "coordinates": f"time_instant{others}",
+    }
+    for time in ("time_counter", "time_instant"):
+        ds = ds.assign_coords({time: ds[time].copy(data=stamps)})
+        ds[f"{time}_bounds"] = (("time_counter", "axis_nbounds"), np.stack([stamps, stamps], 1))
+    return ds
+
+
+def variable(name: str, frequency: str = "mon") -> ModelVariable:
+    """``name`` as a recipe for an output at ``frequency`` reads it (``NPPn``: the monthly
+    stream), or as ``ModelDescription.readable`` names it (``NPPn@fesom_day``)."""
+    return MODEL.readable().get(name) or MODEL.resolve(name, frequency)
+
+
+def resolved(branded: str, recipe: Recipe) -> list[ModelVariable]:
+    """The model variables ``recipe`` reads for output ``branded``, in their chosen streams."""
+    return [MODEL.resolve(n, branded.split(".")[3]) for n in recipe.inputs]
+
+
+def write(tmp_path, name, units, **kwargs):
+    year = kwargs.get("year", 1850)
+    path = tmp_path / variable(name).files.format(year=year)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ds = xios(name, units, **kwargs)
+    ds.to_netcdf(path, engine="netcdf4")
+    return path
+
+
+def native(
+    name,
+    units="K",
+    *,
+    year=1850,
+    rows=4,
+    per_row=8,
+    days=None,
+    value=290.0,
+    operation=None,
+    hours=None,
+    month=1,
+    levels=None,
+):
+    """One XIOS file on the native grid (``atmos_day_minmax_*``), undecoded, as the real
+    ones are laid out: ``cell`` with float32 ``lat``/``lon`` and their corners ``bounds_lat``/
+    ``bounds_lon`` (``cell``, ``nvertex``). A small grid of ``rows`` x ``per_row`` quads (the real
+    one: 40320 cells, g235); ``days`` defaults to the whole year. With ``hours``, one ``month``
+    (None: the whole year) every so many hours (``atmos_1h_sfc_*``...). ``levels``: the name of the
+    level dimension and its pressures (``atmos_6h_pl7h_*``...). ``operation="instant"``:
+    snapshots."""
+    starts = pd.date_range(f"{year}-01-01", f"{year + 1}-01-01", freq="D")
+    if days is not None:
+        starts = starts[: days + 1]
+    if hours is not None:
+        first = pd.Timestamp(year, month or 1, 1)
+        after = first + pd.DateOffset(months=1 if month else 12)
+        starts = pd.date_range(first, after, freq=f"{hours}h")
+    edges = np.array([(t - ORIGIN).total_seconds() for t in starts])
+    bounds = np.stack([edges[:-1], edges[1:]], axis=1)
+    mid = bounds.mean(axis=1)
+    lat_edges = np.linspace(-90.0, 90.0, rows + 1)
+    lon_edges = np.linspace(0.0, 360.0, per_row + 1)
+    south, west = np.meshgrid(lat_edges[:-1], lon_edges[:-1], indexing="ij")
+    north, east = np.meshgrid(lat_edges[1:], lon_edges[1:], indexing="ij")
+    corners_lat = np.stack([south, south, north, north], axis=-1).reshape(-1, 4)
+    corners_lon = np.stack([west, east, east, west], axis=-1).reshape(-1, 4)
+    cell_lat = corners_lat.mean(axis=1).astype("float32")
+    cell_lon = corners_lon.mean(axis=1).astype("float32")
+    ntime = len(mid)
+    coords = {
+        "lat": (
+            "cell",
+            cell_lat,
+            {"standard_name": "latitude", "units": "degrees_north", "bounds": "bounds_lat"},
+        ),
+        "lon": (
+            "cell",
+            cell_lon,
+            {"standard_name": "longitude", "units": "degrees_east", "bounds": "bounds_lon"},
+        ),
+        "time_counter": (
+            "time_counter",
+            mid,
+            {**TIME_ATTRS, "axis": "T", "bounds": "time_counter_bounds"},
+        ),
+        "time_centered": ("time_counter", mid, {**TIME_ATTRS, "bounds": "time_centered_bounds"}),
+    }
+    operation = operation or ("maximum" if name.endswith("max") else "minimum")
+    attrs = {
+        "standard_name": "surface_air_temperature",
+        "units": units,
+        "online_operation": operation,
+        "interval_operation": "3600 s",
+        "interval_write": "1 d",
+        "cell_methods": f"time: {operation} (interval: 3600 s)",
+        "coordinates": "time_centered lat lon",
+    }
+    dims, shape = ("time_counter", "cell"), (ntime, len(cell_lat))
+    if levels is not None:
+        level, pressures = levels
+        dims, shape = ("time_counter", level, "cell"), (ntime, len(pressures), len(cell_lat))
+        coords[level] = (level, np.array(pressures, "float32"), {"units": "Pa", "positive": "up"})
+    data = np.full(shape, value, "float32")
+    ds = xr.Dataset({name: (dims, data, attrs)}, coords=coords)
+    ds["bounds_lat"] = (("cell", "nvertex"), corners_lat.astype("float32"))
+    ds["bounds_lon"] = (("cell", "nvertex"), corners_lon.astype("float32"))
+    ds["time_counter_bounds"] = (("time_counter", "axis_nbounds"), bounds)
+    ds["time_centered_bounds"] = (("time_counter", "axis_nbounds"), bounds)
+    ds[name].encoding = {"_FillValue": np.float32(1e20), "missing_value": np.float32(1e20)}
+    if operation == "instant":
+        ds = as_snapshots(ds, name, edges[1:])
+    return xr.decode_cf(ds)
+
+
+PLEVELS = {  # the level dimension of each pressure level stream, with its pressures in Pa
+    "oifs_3h_pl6": ("pressure_levels_6", [95000.0, 90000.0, 85000.0, 80000.0, 75000.0, 70000.0]),
+    "oifs_6h_pl3": ("pressure_levels_3", [85000.0, 50000.0, 25000.0]),
+    "oifs_6h_pl7h": (
+        "pressure_levels_7h",
+        [92500.0, 85000.0, 70000.0, 60000.0, 50000.0, 25000.0, 5000.0],
+    ),
+}
+SUBDAILY_UNITS = {  # as in the real files (read on Levante, 2026-12-22)
+    **dict.fromkeys(("2t", "2d", "ts", "t", "ta"), "K"),
+    **dict.fromkeys(("10u", "10v", "100u", "100v", "wsg10", "u", "v", "ua", "va"), "m s-1"),
+    **dict.fromkeys(("hfls", "hfss", "rlds", "rlus", "rsds", "rsus"), "W m-2"),
+    **dict.fromkeys(("sp", "msl"), "Pa"),
+    **dict.fromkeys(("pr", "prsn"), "kg m-2 s-1"),
+    **dict.fromkeys(("blh", "zg"), "m"),
+    "clt": "%",
+    "hus": "kg*kg-1",
+    "wap": "Pa s-1",
+}
+
+
+def subdaily(stream: str | None) -> dict:
+    """``native``'s options for a file of one of AWI-ESM3's sub-daily streams."""
+    assert stream is not None
+    snapshots = stream.endswith("_pt") or stream in PLEVELS
+    operation = "instant" if snapshots else "maximum" if stream.endswith("_gust") else "average"
+    hours = int(str(MODEL.streams[stream].frequency).removesuffix("hr"))
+    return {"hours": hours, "operation": operation, "levels": PLEVELS.get(stream)}
+
+
+def write_native(tmp_path, name, units="K", **kwargs):
+    year = kwargs.get("year", 1850)
+    path = tmp_path / variable(name).files.format(year=year)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    native(name.partition("@")[0], units, **kwargs).to_netcdf(path, engine="netcdf4")
+    return path
+
+
+# FESOM (REcoM) output: headers read on Levante, 2026-12-20 (DIC/CO2f.fesom.1850.nc, esm-hist)
+
+INTERFACES = [-0.0, 5.0, 10.0, 20.0, 30.0]  # fesom.mesh.diag.nc nz: "meters", top written -0.0
+# CORE3's 48 layer interfaces in m (core3/fesom.mesh.diag.nc, read on Levante 2026-12-20).
+CORE3 = [
+    -0.0,
+    5.0,
+    10.0,
+    20.0,
+    30.0,
+    40.0,
+    50.0,
+    60.0,
+    70.0,
+    80.0,
+    90.0,
+    100.0,
+    115.0,
+    135.0,
+    160.0,
+    190.0,
+    230.0,
+    280.0,
+    340.0,
+    410.0,
+    490.0,
+    580.0,
+    680.0,
+    790.0,
+    910.0,
+    1040.0,
+    1180.0,
+    1330.0,
+    1500.0,
+    1700.0,
+    1920.0,
+    2150.0,
+    2400.0,
+    2650.0,
+    2900.0,
+    3150.0,
+    3400.0,
+    3650.0,
+    3900.0,
+    4150.0,
+    4400.0,
+    4650.0,
+    4900.0,
+    5150.0,
+    5400.0,
+    5650.0,
+    6000.0,
+    6250.0,
+]
+CORE3_NODES = 220509
+
+
+def nodes_on_sphere(n):
+    """``n`` nodes spread evenly over the sphere (Fibonacci lattice) and their hexagons:
+    lat, lon (n,) and 6 corners each, as FESOM's dual cells around its nodes."""
+    i = np.arange(n) + 0.5
+    lat = np.rad2deg(np.arcsin(1 - 2 * i / n))
+    lon = (i * 180.0 * (3 - np.sqrt(5))) % 360.0 - 180.0
+    radius = 0.45 * np.rad2deg(np.sqrt(4 * np.pi / n))  # under half the node spacing
+    angle = np.deg2rad(np.arange(6) * 60.0)
+    corners_lat = np.clip(lat[:, None] + radius * np.sin(angle)[None, :], -90.0, 90.0)
+    stretch = radius / np.maximum(np.cos(np.deg2rad(lat)), 0.05)
+    corners_lon = lon[:, None] + stretch[:, None] * np.cos(angle)[None, :]
+    return lat, lon, corners_lat, corners_lon
+
+
+def fesom(
+    name,
+    units="mol m-3",
+    *,
+    year=1850,
+    nodes=6,
+    levels=True,
+    value=2.0,
+    months=12,
+    interfaces=INTERFACES,
+    daily=False,
+    missing=(),
+    surface=False,
+    days=None,
+):
+    """One monthly FESOM XIOS file, undecoded: ``time`` + ``time_bounds``, nodes ``nod2`` with
+    8 corners padded by repeating one, ``nz`` level mid-points (positive down) when ``levels``.
+    The real files: 220509 nodes (CORE3), 47 levels, 12 months. ``daily``: one step per day of
+    the year (a_ice: 365 daily means); ``missing``: nodes written as the fill value;
+    ``surface``: the uppermost layer only, on its own axis ``nz_sfc`` (the daily ``_sfc`` files);
+    ``days``: daily files with only the first ``days`` days (full-size meshes)."""
+    if daily:
+        starts = pd.date_range(f"{year}-01-01", f"{year + 1}-01-01", freq="D")
+        starts = starts[: days + 1] if days else starts
+        months = len(starts) - 1
+    else:
+        starts = pd.date_range(f"{year}-01-01", periods=months + 1, freq="MS")
+    origin = pd.Timestamp("1850-01-01")
+    edges = np.array([(t - origin).total_seconds() for t in starts])
+    bounds = np.stack([edges[:-1], edges[1:]], axis=1)
+    lat, lon, corners_lat, corners_lon = nodes_on_sphere(nodes)
+    pad = lambda c: np.concatenate([c, np.repeat(c[:, -1:], 2, axis=1)], axis=1)  # noqa: E731
+    coords = {
+        "lat": ("nod2", lat.astype("float32"), {"units": "degrees_north", "bounds": "bounds_lat"}),
+        "lon": ("nod2", lon.astype("float32"), {"units": "degrees_east", "bounds": "bounds_lon"}),
+        "time": (
+            "time",
+            bounds.mean(axis=1),
+            {
+                "axis": "T",
+                "calendar": "gregorian",
+                "units": "seconds since 1850-01-01 00:00:00",
+                "time_origin": "1850-01-01 00:00:00",
+                "bounds": "time_bounds",
+            },
+        ),
+    }
+    dims, shape = ("time", "nod2"), (months, nodes)
+    if levels:
+        mid = (np.abs(interfaces[:-1]) + np.array(interfaces[1:])) / 2
+        coords["nz"] = (
+            "nz",
+            mid.astype("float32"),
+            {"standard_name": "depth", "units": "m", "axis": "Z", "positive": "down"},
+        )
+        dims, shape = ("time", "nod2", "nz"), (months, nodes, len(mid))
+    elif surface:
+        top = (abs(interfaces[0]) + interfaces[1]) / 2
+        coords["nz_sfc"] = (
+            "nz_sfc",
+            np.array([top], "float32"),
+            {"standard_name": "depth", "units": "m", "axis": "Z", "positive": "down"},
+        )
+        dims, shape = ("time", "nod2", "nz_sfc"), (months, nodes, 1)
+    attrs = {"units": units, **XIOS_ATTRS, "coordinates": "lat lon"}
+    data = np.full(shape, value, "float32")
+    data[:, list(missing)] = np.nan
+    ds = xr.Dataset({name: (dims, data, attrs)}, coords=coords)
+    ds["bounds_lat"] = (("nod2", "nvertex"), pad(corners_lat).astype("float32"))
+    ds["bounds_lon"] = (("nod2", "nvertex"), pad(corners_lon).astype("float32"))
+    ds["time_bounds"] = (("time", "axis_nbounds"), bounds)
+    ds[name].encoding = {"_FillValue": np.float32(9.96921e36)}
+    return xr.decode_cf(ds)
+
+
+CELL_AREA = 1e8
+
+
+def nod_area(interfaces, nodes):
+    """FESOM's ``nod_area(nz, nod2)``: node n's cell area, 10% less per layer, on its wet layers
+    and 0 elsewhere. Node n is wet from the top down to layer n % layers; node 1 is under an ice
+    shelf, so its top layer is dry. The last row (the bottom interface) is 0."""
+    layers = interfaces - 1
+    area = np.zeros((interfaces, nodes))
+    for n in range(nodes):
+        top = 1 if n == 1 else 0
+        bottom = max(n % layers, top) + 1
+        for k in range(top, bottom):
+            area[k, n] = CELL_AREA * (1 + n) * (1 - 0.1 * k)
+    return area
+
+
+def mesh_diag(directory, interfaces=INTERFACES, nodes=6, shift=0.0):
+    """A mesh directory: ``fesom.mesh.diag.nc`` with its levels, ``mesh.nc`` (pyfesom2 CDO grid)
+    with the nodes of ``fesom(nodes=...)`` (moved north by ``shift`` degrees) and closed cells of
+    16 corners."""
+    nz = np.array(interfaces)
+    mid = (np.abs(nz[:-1]) + nz[1:]) / 2
+    ds = xr.Dataset(
+        coords={
+            "nz": (
+                "nz",
+                nz,
+                {"long_name": "depth of levels", "units": "meters", "positive": "down"},
+            ),
+            "nz1": ("nz1", mid, {"units": "meters"}),
+        }
+    )
+    ds["nod_area"] = (("nz", "nod2"), nod_area(len(nz), nodes))
+    directory.mkdir(exist_ok=True)
+    ds.to_netcdf(directory / "fesom.mesh.diag.nc")
+    lat, lon, corners_lat, corners_lon = nodes_on_sphere(nodes)
+    pad = lambda c: np.concatenate([c, np.repeat(c[:, -1:], 10, axis=1)], axis=1)  # noqa: E731
+    xr.Dataset(
+        {
+            "lat_bnds": (("ncells", "vertices"), pad(corners_lat)),
+            "lon_bnds": (("ncells", "vertices"), pad(corners_lon)),
+            "cell_area": ("ncells", CELL_AREA * (1 + np.arange(nodes)), {"units": "m2"}),
+        },
+        coords={
+            "lat": ("ncells", lat + shift, {"units": "degrees_north"}),
+            "lon": ("ncells", lon, {"units": "degrees_east"}),
+        },
+    ).to_netcdf(directory / "mesh.nc")
+    return directory
+
+
+def write_fesom(directory, name, units, **kwargs):
+    """A FESOM file where the model description puts it (``fesom/<VAR>.fesom.<year>.nc``), with
+    the variable under its name in the files; ``name`` as ``variable`` takes it. Files of a daily
+    stream are daily; those of ``fesom_day_sfc`` hold the uppermost layer on ``nz_sfc``."""
+    v = variable(name)
+    path = directory / v.files.format(year=kwargs.get("year", 1850))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    surface = v.stream == "fesom_day_sfc"
+    kwargs.setdefault("daily", v.frequency == "day")
+    kwargs.setdefault("surface", surface)
+    levels = v.level_kind is not None and not surface
+    fesom(v.in_file, units, levels=levels, **kwargs).to_netcdf(path, engine="netcdf4")
+    return path

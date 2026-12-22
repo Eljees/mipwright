@@ -1,0 +1,109 @@
+<svg class="mw" viewBox="0 0 960 774" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i6-title i6-desc">
+<title id="i6-title">From XIOS names to canonical form</title>
+<desc id="i6-desc">What the XIOS reader does with AWI-ESM3's files, by role. Time: time_counter becomes time, time_counter_bounds becomes time_bounds on time and bound, time_centered is dropped. Horizontal: lat and lon of the remapped files stay lat and lon (regular layout); FESOM's nod2 becomes cell (unstructured layout); bounds_lat and bounds_lon on cell and nvertex become lat_vertices and lon_vertices on cell and vertex. Vertical: pressure_levels in Pa marked positive up becomes level, positive down, level_kind pressure; FESOM's nz becomes level, with level_bounds from the mesh; the one-layer nz_sfc is dropped, so a surface field has no level. Data: XIOS's online_operation becomes time_method (average is mean, instant is point); units written as [mmol/m3] become mmol m-3, with units_source and units_note saying why; accumulated and mask come from the model description; XIOS's other attributes and on-disk encodings are dropped, only the calendar is kept.</desc>
+<defs><marker id="i6-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<text class="big model-t" x="140" y="30">what XIOS writes</text>
+<text class="s" x="140" y="52">model names and quirks</text>
+<text class="big core-t" x="550" y="30">canonical form</text>
+<text class="s" x="550" y="52">the same for every model</text>
+<text class="s" x="476" y="52">reader</text>
+<rect class="model" x="140" y="76" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="93" font-weight="700">time_counter</text>
+<text class="s" x="152" y="109">OpenIFS files</text>
+<path class="line" d="M462,96.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="76" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="93" font-weight="700">time</text>
+<text class="s" x="562" y="109">the middle of each interval, as XIOS stamps it</text>
+<rect class="model" x="140" y="124" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="141" font-weight="700">time_counter_bounds</text>
+<text class="s" x="152" y="157">(time_counter, axis_nbounds)</text>
+<path class="line" d="M462,144.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="124" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="141" font-weight="700">time_bounds</text>
+<text class="s" x="562" y="157">(time, bound)</text>
+<rect class="model" x="140" y="172" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="189" font-weight="700">time_centered</text>
+<text class="s" x="152" y="205">and its bounds</text>
+<path class="dash" d="M462,192.0 H540"/>
+<rect class="dash" x="550" y="172" width="390" height="40" rx="7"/>
+<text class="h" x="562" y="189" style="fill:var(--mw-muted)">dropped</text>
+<text class="s" x="562" y="205">not needed</text>
+<path class="line" d="M124,76 V212"/>
+<text class="h" x="114" y="149.0" text-anchor="end">time</text>
+<rect class="model" x="140" y="238" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="255" font-weight="700">lat, lon</text>
+<text class="s" x="152" y="271">remapped files</text>
+<path class="line" d="M462,258.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="238" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="255" font-weight="700">lat, lon</text>
+<text class="s" x="562" y="271">regular layout</text>
+<rect class="model" x="140" y="286" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="303" font-weight="700">nod2</text>
+<text class="s" x="152" y="319">FESOM&#x27;s nodes</text>
+<path class="line" d="M462,306.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="286" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="303" font-weight="700">cell</text>
+<text class="s" x="562" y="319">unstructured layout</text>
+<rect class="model" x="140" y="334" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="351" font-weight="700">bounds_lat, bounds_lon</text>
+<text class="s" x="152" y="367">(cell, nvertex)</text>
+<path class="line" d="M462,354.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="334" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="351" font-weight="700">lat_vertices, lon_vertices</text>
+<text class="s" x="562" y="367">(cell, vertex)</text>
+<path class="line" d="M124,238 V374"/>
+<text class="h" x="114" y="311.0" text-anchor="end">horizontal</text>
+<rect class="model" x="140" y="400" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="417" font-weight="700">pressure_levels</text>
+<text class="s" x="152" y="433">in Pa, positive: up</text>
+<path class="line" d="M462,420.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="400" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="417" font-weight="700">level</text>
+<text class="s" x="562" y="433">positive: down, level_kind: pressure</text>
+<rect class="model" x="140" y="448" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="465" font-weight="700">nz</text>
+<text class="s" x="152" y="481">FESOM&#x27;s z-levels, no bounds</text>
+<path class="line" d="M462,468.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="448" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="465" font-weight="700">level</text>
+<text class="s" x="562" y="481">level_bounds from the mesh</text>
+<rect class="model" x="140" y="496" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="513" font-weight="700">nz_sfc</text>
+<text class="s" x="152" y="529">one layer, the uppermost</text>
+<path class="dash" d="M462,516.0 H540"/>
+<rect class="dash" x="550" y="496" width="390" height="40" rx="7"/>
+<text class="h" x="562" y="513" style="fill:var(--mw-muted)">dropped</text>
+<text class="s" x="562" y="529">a surface field has no level</text>
+<path class="line" d="M124,400 V536"/>
+<text class="h" x="114" y="473.0" text-anchor="end">vertical</text>
+<rect class="model" x="140" y="562" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="579" font-weight="700">online_operation</text>
+<text class="s" x="152" y="595">average, instant, maximum</text>
+<path class="line" d="M462,582.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="562" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="579" font-weight="700">time_method</text>
+<text class="s" x="562" y="595">mean, point, maximum</text>
+<rect class="model" x="140" y="610" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="627" font-weight="700">units: [mmol/m3]</text>
+<text class="s" x="152" y="643">not CF</text>
+<path class="line" d="M462,630.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="610" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="627" font-weight="700">units: mmol m-3</text>
+<text class="s" x="562" y="643">units_source, units_note say why</text>
+<rect class="model" x="140" y="658" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="675" font-weight="700">model.yaml</text>
+<text class="s" x="152" y="691">the description&#x27;s facts</text>
+<path class="line" d="M462,678.0 H546" marker-end="url(#i6-arrow)"/>
+<rect class="core" x="550" y="658" width="390" height="40" rx="7"/>
+<text class="code" x="562" y="675" font-weight="700">accumulated, mask</text>
+<text class="s" x="562" y="691">on the data variable</text>
+<rect class="model" x="140" y="706" width="320" height="40" rx="7"/>
+<text class="code" x="152" y="723" font-weight="700">interval_*, cell_methods</text>
+<text class="s" x="152" y="739">compression, chunk sizes</text>
+<path class="dash" d="M462,726.0 H540"/>
+<rect class="dash" x="550" y="706" width="390" height="40" rx="7"/>
+<text class="h" x="562" y="723" style="fill:var(--mw-muted)">dropped</text>
+<text class="s" x="562" y="739">mipwright writes CMIP&#x27;s own (calendar kept)</text>
+<path class="line" d="M124,562 V746"/>
+<text class="h" x="114" y="659.0" text-anchor="end">data</text>
+</svg>

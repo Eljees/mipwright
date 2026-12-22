@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint, types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      # The CMIP7 vocabularies (pinned in spec/vocab.py) and the data request's descriptions
+      # (spec/tables.py), downloaded once and cached.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.local/share/esgvoc
+          key: esgvoc-cmip7-2.5.11-universe-3.4.12-DR-1.2.2.6-v1.0.1
+      - run: uv run mipwright versions install
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run ty check
+      - run: uv run pytest

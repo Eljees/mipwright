@@ -1,0 +1,44 @@
+<svg class="mw" viewBox="0 0 960 494" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i16-title i16-desc">
+<title id="i16-title">Each promise and the test that protects it</title>
+<desc id="i16-desc">Three groups. The core: it names no model (test_no_model_code.py), layers import one way (test_layers.py), one kind for each axis and checks that read no data (test_kinds.py), the reference pages match the code (test_docs_reference.py). A plugin on small files: the reader keeps its side (test_conformance.py), a whole run gives the right values (test_run.py), diagnose finds what run would (test_diagnose.py). The files that come out: mipwright's own checks run on every file, the official CMIP7 checker finds nothing (test_official_checker.py).</desc>
+<defs><marker id="i16-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<text class="s" x="210" y="20">the promise</text>
+<text class="s" x="600" y="20">fails when it is broken</text>
+<rect class="core" x="20" y="32" width="150" height="180" rx="8"/>
+<text class="h core-t" x="34" y="59">core</text>
+<text class="s" x="34" y="78">its own rules</text>
+<rect class="paper" x="196" y="32" width="340" height="38" rx="8"/><text x="210" y="56">The core names no model</text>
+<path class="line" d="M538,51 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="32" width="354" height="38" rx="8"/><text class="code" x="600" y="56">tests/test_no_model_code.py</text>
+<rect class="paper" x="196" y="78" width="340" height="38" rx="8"/><text x="210" y="102">Layers import one way only</text>
+<path class="line" d="M538,97 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="78" width="354" height="38" rx="8"/><text class="code" x="600" y="102">tests/test_layers.py</text>
+<rect class="paper" x="196" y="124" width="340" height="38" rx="8"/><text x="210" y="148">Each axis has one kind; checks read no data</text>
+<path class="line" d="M538,143 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="124" width="354" height="38" rx="8"/><text class="code" x="600" y="148">tests/test_kinds.py</text>
+<rect class="paper" x="196" y="170" width="340" height="38" rx="8"/><text x="210" y="194">The reference pages match the code</text>
+<path class="line" d="M538,189 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="170" width="354" height="38" rx="8"/><text class="code" x="600" y="194">tests/test_docs_reference.py</text>
+<rect class="model" x="20" y="232" width="150" height="134" rx="8"/>
+<text class="h model-t" x="34" y="259">a plugin</text>
+<text class="s" x="34" y="278">on small files laid</text>
+<text class="s" x="34" y="294">out like its model's</text>
+<rect class="paper" x="196" y="232" width="340" height="38" rx="8"/><text x="210" y="256">The reader keeps its side</text>
+<path class="line" d="M538,251 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="232" width="354" height="38" rx="8"/><text class="code" x="600" y="256">examples/*/tests/test_conformance.py</text>
+<rect class="paper" x="196" y="278" width="340" height="38" rx="8"/><text x="210" y="302">A whole run gives the right values</text>
+<path class="line" d="M538,297 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="278" width="354" height="38" rx="8"/><text class="code" x="600" y="302">examples/awiesm3/tests/test_run.py</text>
+<rect class="paper" x="196" y="324" width="340" height="38" rx="8"/><text x="210" y="348">Diagnose finds what run would</text>
+<path class="line" d="M538,343 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="324" width="354" height="38" rx="8"/><text class="code" x="600" y="348">examples/*/tests/test_diagnose.py</text>
+<rect class="ok" x="20" y="386" width="150" height="88" rx="8"/>
+<text class="h ok-t" x="34" y="413">the files</text>
+<text class="s" x="34" y="432">that come out</text>
+<rect class="paper" x="196" y="386" width="340" height="38" rx="8"/><text x="210" y="410">Every file is checked after it is written</text>
+<path class="line" d="M538,405 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="386" width="354" height="38" rx="8"/><text class="s" x="600" y="410">no test: part of every run</text>
+<rect class="paper" x="196" y="432" width="340" height="38" rx="8"/><text x="210" y="456">The official CMIP7 checker finds nothing</text>
+<path class="line" d="M538,451 H582" marker-end="url(#i16-arrow)"/>
+<rect class="run" x="586" y="432" width="354" height="38" rx="8"/><text class="code" x="600" y="456">…/awiesm3/tests/test_official_checker.py</text>
+</svg>

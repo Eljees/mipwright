@@ -1,0 +1,259 @@
+"""Recipes: the science, written as one expression over a model's variables.
+
+A recipe says how to compute one output from canonical inputs, and nothing else: no renaming, no
+bounds, no attributes (finishing does those from the spec). A direct variable is just the model
+name. Names that aren't Python identifiers are written in backticks.
+
+>>> ops = {"deaccumulate": None, "integrate": None}
+>>> parse("`2t`", inputs={"2t"}, operations=ops).inputs
+('2t',)
+>>> r = parse("phyn + phyd + phyc_cocco", inputs={"phyn", "phyd", "phyc_cocco"}, operations=ops)
+>>> r.inputs
+('phyc_cocco', 'phyd', 'phyn')
+>>> parse("integrat(level, pp) * 12.01", inputs={"pp"}, operations=ops)
+Traceback (most recent call last):
+...
+mipwright.errors.MipwrightError: [recipe] 'integrat(level, pp) * 12.01': 2 problems
+  - no operation 'integrat'; did you mean 'integrate'?
+  - no input 'level'; inputs: pp
+
+Units are not written in a recipe: they are worked out from the inputs' units through each
+operation (``recipe.evaluate.derive_units``), and finishing converts to the spec's units or
+refuses.
+"""
+
+import ast
+import difflib
+import inspect
+import re
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import xarray as xr
+
+from mipwright.errors import MipwrightError
+from mipwright.units import Unit
+
+OperationFunction = Callable[..., xr.DataArray]
+UnitsFunction = Callable[..., Unit]
+"""How an operation changes units: the inputs' units (positional) and the call's keywords in,
+the result's units out. Raises ``MipwrightError`` for units it can't take."""
+
+_BACKTICK = re.compile(r"`([^`]+)`")
+_ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div)
+
+
+@dataclass(frozen=True)
+class Operation:
+    """A named function of canonical data arrays, usable in recipes. Registered under
+    ``mipwright.operations``. ``function`` must keep data lazy and do no I/O; ``units`` says
+    what it does to units, so a recipe's units are known before any data is read. Each array it
+    gets has its ``units`` attribute set, also when it is the result of an expression.
+
+    An operation that ``resamples_time`` (``time_mean``) makes a new time axis: evaluate works
+    out its periods from the input's time bounds and the output's frequency first, passes them
+    as the last positional argument, and gives the result the periods' time bounds (ADR 0017)."""
+
+    name: str
+    function: OperationFunction
+    units: UnitsFunction
+    description: str
+    resamples_time: bool = False
+
+
+@dataclass(frozen=True)
+class Recipe:
+    """A parsed recipe. ``tree`` is the expression with backtick names replaced by ``names``'s
+    keys; ``inputs`` and ``operations`` are what it uses, sorted."""
+
+    text: str
+    tree: ast.Expression
+    names: Mapping[str, str]
+    inputs: tuple[str, ...]
+    operations: tuple[str, ...]
+
+
+def parse(text: str, inputs: Collection[str], operations: Mapping[str, Any]) -> Recipe:
+    """Parse and check a recipe against the model's variables and the known operations.
+
+    Every unknown name, unknown operation and unsupported piece of syntax is reported at once.
+    Allowed: names, numbers, ``+ - * /``, unary minus, parentheses, calls of operations with
+    positional names or expressions and keyword numbers or strings.
+    """
+    names: dict[str, str] = {}
+
+    def quote(match: re.Match[str]) -> str:
+        key = f"_v{len(names)}"
+        names[key] = match.group(1)
+        return key
+
+    try:
+        tree = ast.parse(_BACKTICK.sub(quote, text).strip(), mode="eval")
+    except SyntaxError as err:
+        raise MipwrightError("recipe", f"{text!r}: not an expression ({err.msg})") from err
+    problems: list[str] = []
+    used_inputs: set[str] = set()
+    used_ops: set[str] = set()
+    _walk(tree.body, names, inputs, operations, used_inputs, used_ops, problems)
+    problems += _one_time_axis(tree.body, names, operations)
+    if problems:
+        unique = list(dict.fromkeys(problems))
+        n = len(unique)
+        raise MipwrightError("recipe", f"{text!r}: {n} problem{'s' * (n != 1)}", tuple(unique))
+    return Recipe(text, tree, names, tuple(sorted(used_inputs)), tuple(sorted(used_ops)))
+
+
+def _walk(
+    node: ast.expr,
+    names: Mapping[str, str],
+    inputs: Collection[str],
+    operations: Mapping[str, Any],
+    used_inputs: set[str],
+    used_ops: set[str],
+    problems: list[str],
+) -> None:
+    def walk(child: ast.expr) -> None:
+        _walk(child, names, inputs, operations, used_inputs, used_ops, problems)
+
+    match node:
+        case ast.Name(id=key):
+            name = names.get(key, key)
+            if name in inputs:
+                used_inputs.add(name)
+            else:
+                problems.append(f"no input {name!r}; {_hint(name, inputs, 'inputs')}")
+        case ast.Constant(value=int() | float()):
+            pass
+        case ast.BinOp(op=op, left=left, right=right) if isinstance(op, _ARITHMETIC):
+            walk(left)
+            walk(right)
+        case ast.UnaryOp(op=ast.USub(), operand=operand):
+            walk(operand)
+        case ast.Call(func=ast.Name(id=func), args=args, keywords=keywords):
+            if func in operations:
+                used_ops.add(func)
+                problems += _call(func, operations[func], len(args), [k.arg for k in keywords])
+            else:
+                problems.append(f"no operation {func!r}; {_hint(func, operations, 'operations')}")
+            for arg in args:
+                walk(arg)
+            for kw in keywords:
+                if not isinstance(kw.value, ast.Constant) or isinstance(kw.value.value, bool):
+                    problems.append(f"{func}({kw.arg}=...): keyword values must be numbers or text")
+        case _:
+            problems.append(f"not allowed in a recipe: {_source(node, names)!r}")
+
+
+def _call(name: str, op: Any, args: int, keywords: list[str | None]) -> list[str]:
+    """What is wrong with a call by the operation's own signature: too few or too many inputs, a
+    keyword it doesn't have.
+
+    >>> from mipwright.recipe.operations import BUILTIN
+    >>> _call("time_mean", BUILTIN["time_mean"], 2, [])
+    ['time_mean: takes 1 input, got 2']
+    >>> _call("deaccumulate", BUILTIN["deaccumulate"], 1, ["perod"])
+    ["deaccumulate: no 'perod'; did you mean 'period'?"]
+    """
+    if not isinstance(op, Operation):
+        return []
+    parameters = list(inspect.signature(op.function).parameters.values())
+    several = any(p.kind is p.VAR_POSITIONAL for p in parameters)
+    anything = any(p.kind is p.VAR_KEYWORD for p in parameters)
+    named = [p for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    positional = [p for p in named if p.kind is not p.KEYWORD_ONLY]
+    if op.resamples_time:  # evaluate gives the periods
+        positional = positional[:-1]
+        named = [p for p in named if p in positional or p.kind is p.KEYWORD_ONLY]
+    problems = []
+    options = [p.name for p in named if p.kind is not p.POSITIONAL_ONLY]
+    for key in keywords:
+        if key is not None and key not in options and not anything:
+            known = [p.name for p in named if p.default is not p.empty]
+            hint = _hint(key, known, "options") if known else "it has no options"
+            problems.append(f"{name}: no {key!r}; {hint}")
+    # an option is given by its name, so it is not counted as an input
+    needed = [p for p in positional if p.default is p.empty and p.name not in keywords]
+    most = [p for p in positional if not isinstance(p.default, str | int | float | None)]
+    most = [p for p in most if p.name not in keywords]
+    if args < len(needed) or (args > len(most) and not several):
+        n = len(needed)
+        problems.append(f"{name}: takes {n} input{'s' * (n != 1)}, got {args}")
+    return problems
+
+
+def _one_time_axis(
+    node: ast.expr, names: Mapping[str, str], operations: Mapping[str, Any]
+) -> list[str]:
+    """With an operation that resamples time (``time_mean``), every input must be inside one,
+    and none inside another: arithmetic on a resampled and a raw time axis would line up
+    unequal axes and lose data without a word.
+
+    >>> from mipwright.recipe.operations import BUILTIN
+    >>> parse("time_mean(a) + b", {"a", "b"}, BUILTIN)
+    Traceback (most recent call last):
+    ...
+    mipwright.errors.MipwrightError: [recipe] 'time_mean(a) + b': 1 problem
+      - b: outside time_mean, on the input's time axis; put every input inside time_mean
+    """
+
+    def resamples(call: ast.AST) -> str | None:
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+            return None
+        op = operations.get(call.func.id)
+        return call.func.id if getattr(op, "resamples_time", False) else None
+
+    found: list[str] = []
+    outside: list[str] = []
+    problems: list[str] = []
+
+    def visit(n: ast.AST, inside: str | None) -> None:
+        op = resamples(n)
+        if op:
+            found.append(op)
+            if inside:
+                problems.append(f"{op} inside {inside}: one time mean at a time")
+            inside = op
+        if isinstance(n, ast.Name) and not inside:
+            outside.append(names.get(n.id, n.id))
+        for child in ast.iter_child_nodes(n):
+            if isinstance(n, ast.Call) and child is n.func:
+                continue
+            visit(child, inside)
+
+    visit(node, None)
+    if found:
+        op = found[0]
+        problems += [
+            f"{name}: outside {op}, on the input's time axis; put every input inside {op}"
+            for name in sorted(set(outside))
+        ]
+    return problems
+
+
+def _source(node: ast.expr, names: Mapping[str, str]) -> str:
+    """``node`` as the recipe wrote it, backtick names back in place of their keys.
+
+    >>> parse("`2t` ** 2", inputs={"2t"}, operations={})
+    Traceback (most recent call last):
+    ...
+    mipwright.errors.MipwrightError: [recipe] '`2t` ** 2': 1 problem
+      - not allowed in a recipe: '`2t` ** 2'
+    """
+    text = ast.unparse(node)
+    for key, name in names.items():
+        text = re.sub(rf"\b{key}\b", f"`{name}`", text)
+    return text
+
+
+def _hint(name: str, known: Collection[str], what: str) -> str:
+    """A close match among ``known``, case aside (``nppd`` finds ``NPPd``); else all of them.
+
+    >>> _hint("nppd", ["NPPd", "NPPn", "DIC"], "inputs")
+    "did you mean 'NPPd'?"
+    """
+    by_lower = {k.lower(): k for k in sorted(known)}
+    close = difflib.get_close_matches(name.lower(), list(by_lower), n=1)
+    if close:
+        return f"did you mean {by_lower[close[0]]!r}?"
+    return f"{what}: {', '.join(sorted(known)) or 'none'}"

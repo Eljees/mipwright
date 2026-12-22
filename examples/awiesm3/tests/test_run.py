@@ -1,0 +1,622 @@
+"""``mipwright run`` with AWI-ESM3's model package on XIOS-like files."""
+
+import errno
+import json
+import os
+from dataclasses import replace
+from importlib.resources import files
+from typing import Any, cast
+
+import awiesm3
+import netCDF4
+import numpy as np
+import pytest
+import xarray as xr
+import yaml
+from xios_files import (
+    CELL_AREA,
+    INTERFACES,
+    PLEV19,
+    mesh_diag,
+    nod_area,
+    write,
+    write_fesom,
+    write_native,
+)
+
+from mipwright.cli import main
+from mipwright.diagnose import diagnose
+from mipwright.errors import MipwrightError
+from mipwright.recipe import timemean
+from mipwright.run import Plugins, RunFile, compile_spec, model_description, needs, report, run
+
+TAS = "atmos.tas.tavg-h2m-hxy-u.mon.glb"
+RSUT = "atmos.rsut.tavg-u-hxy-u.mon.glb"
+TA = "atmos.ta.tavg-p19-hxy-air.mon.glb"
+TASMAX = "atmos.tas.tmax-h2m-hxy-u.day.glb"
+TASMIN = "atmos.tas.tmin-h2m-hxy-u.day.glb"
+ATMOS = sorted([TAS, RSUT, TA, TASMAX, TASMIN])
+IDENTITY = {
+    "activity_id": "CMIP",
+    "institution_id": "AWI",
+    "source_id": "AWI-ESM3-5-2-cc-LR",
+    "experiment_id": "esm-hist",
+    "variant_label": "r1i1p1f1",
+    "nominal_resolution": "100 km",
+    "license_id": "CC-BY-4.0",
+    "parent": {
+        "variant_label": "r1i1p1f1",
+        "time_units": "days since 1850-01-01",
+        "branch_time_in_parent": 1826,
+        "branch_time_in_child": 0,
+    },
+}
+
+
+def outdata(tmp_path, years=(1850, 1851), skip=()):
+    directory = tmp_path / "outdata"
+    directory.mkdir()
+    for year in years:
+        for name, units, kwargs in (
+            ("2t", "K", {}),
+            ("tisr", "J m-2", {"value": 3600.0 * 400}),
+            ("tsr", "J m-2", {"value": 3600.0 * 300}),
+            ("t", "K", {"levels": PLEV19}),
+            ("sp", "Pa", {"value": 101325.0}),
+        ):
+            if (name, year) not in skip:
+                write(directory, name, units, year=year, **kwargs)
+        for name in ("tasmax", "tasmin"):
+            if (name, year) not in skip:
+                write_native(directory, name, year=year)
+    return directory
+
+
+def runfile(tmp_path, **changes):
+    recipes = files("awiesm3").joinpath("recipes.yaml").read_text()
+    (tmp_path / "recipes.yaml").write_text(recipes)
+    data = {
+        "model": "awiesm3-lr",
+        "recipes": "recipes.yaml",
+        "identity": IDENTITY,
+        "input": {"directory": "outdata", "years": [1850, 1851]},
+        "output": {"root": "cmorized", "version": "v20261220"},
+        "select": ATMOS,  # the OpenIFS outputs; REcoM needs the mesh (test_reader, Levante)
+        **changes,
+    }
+    path = tmp_path / "run.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return path
+
+
+def test_five_outputs_from_files_to_checked_cmip7_files(tmp_path):
+    outdata(tmp_path)
+    outcomes = run(RunFile.load(runfile(tmp_path)))
+    assert [(o.branded, o.error) for o in outcomes] == [
+        (RSUT, None),
+        (TA, None),
+        (TAS, None),
+        (TASMAX, None),
+        (TASMIN, None),
+    ]
+    for o in outcomes:
+        assert o.path is not None and o.path.is_file()
+        daily = o.branded.endswith(".day.glb")
+        assert o.path.name.endswith("_18500101-18511231.nc" if daily else "_185001-185112.nc")
+        with xr.open_dataset(o.path) as ds:
+            assert ds.sizes["time"] == (730 if daily else 24)
+    rsut = outcomes[0].path
+    assert rsut is not None
+    record = json.loads(
+        (tmp_path / "cmorized" / "records" / rsut.parent.name / f"{rsut.stem}.json").read_text()
+    )
+    assert record["recipe"] == "deaccumulate(tisr - tsr)"
+    assert record["cmip"] == {
+        "tables": "DR-1.2.2.6-v1.0.1",
+        "vocabulary": "2.5.11",
+        "universe": "3.4.12",
+        "tested": True,
+    }
+    assert record["derived_units"] == "J m-2 s-1"
+    assert record["output_units"] == "W m-2"
+    assert record["inputs"]["tsr"]["accumulated"] == "1h"
+    assert len(record["inputs"]["tisr"]["files"]) == 2
+    assert record["inputs"]["tsr"]["stream"] == "oifs_1m_accumulated (its only stream)"
+    assert set(record["checks"].values()) <= {"pass", "na"}
+    assert "assumed_scale" not in record
+
+
+def test_one_failing_output_does_not_stop_the_others(tmp_path):
+    outdata(tmp_path, skip={("tsr", 1851)})
+    outcomes = run(RunFile.load(runfile(tmp_path)))
+    status = {o.branded: o.error is None for o in outcomes}
+    assert status == {RSUT: False, TA: True, TAS: True, TASMAX: True, TASMIN: True}
+    text = report(outcomes)
+    assert text.startswith(f"FAIL {RSUT}")
+    assert "1 input file(s) missing" in text and "atm_remapped_1m_tsr_1851-1851.nc" in text
+
+
+def test_the_spec_needs_no_file(tmp_path):
+    rf = RunFile.load(runfile(tmp_path))  # no outdata at all
+    found = Plugins.installed()
+    model = model_description(found.models[rf.model], rf.model)
+    spec = compile_spec(found, needs(rf.recipes, model, found, TAS))
+    assert spec.out_name == "tas" and spec.units == "K"
+
+
+def test_data_on_another_layout_than_the_grid_says(tmp_path):
+    outdata(tmp_path)
+    found = Plugins.installed()
+    model = model_description(found.models["awiesm3-lr"], "awiesm3-lr")
+    remapped = replace(model.grids["oifs_remapped"], layout="unstructured")
+    wrong = replace(model, grids={**model.grids, "oifs_remapped": remapped})
+    found = replace(found, models={**found.models, "awiesm3-lr": wrong})
+    (outcome,) = run(RunFile.load(runfile(tmp_path, select=[TAS])), found)
+    assert outcome.error is not None and outcome.error.layer == "model"
+    assert "grid 'oifs_remapped' is unstructured, the data read is regular" in str(outcome.error)
+
+
+def test_cli_run_with_only(tmp_path, capsys):
+    outdata(tmp_path, years=(1850,))
+    path = runfile(tmp_path, input={"directory": "outdata", "years": [1850, 1850]})
+    assert main(["run", str(path), "--only", TAS]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"ok   {TAS} -> ")
+    assert main(["run", str(path), "--only", "atmos.pr.tavg-u-hxy-u.mon.glb"]) == 1
+    assert "--only: no recipe for atmos.pr" in capsys.readouterr().err
+
+
+def test_run_file_problems_all_at_once(tmp_path):
+    path = runfile(
+        tmp_path,
+        input={"directory": "outdata", "years": [1851, 1850]},
+        select=["atmos.pr.tavg-u-hxy-u.mon.glb"],
+        identity={**IDENTITY, "source_id": "NOPE"},
+        colour="blue",
+    )
+    with pytest.raises(MipwrightError) as err:
+        RunFile.load(path)
+    assert err.value.problems == (
+        "colour: unknown key (known: model, recipes, identity, input, output, select, cmip)",
+        "input.years: [1851, 1850], expected [first, last]",
+        "select: no recipe for 'atmos.pr.tavg-u-hxy-u.mon.glb'",
+        "identity.source_id: 'NOPE' is not a CMIP7 source",
+    )
+
+
+def test_version_defaults_to_today(tmp_path):
+    from datetime import UTC, datetime
+
+    path = runfile(tmp_path, output={"root": "cmorized"})
+    loaded = RunFile.load(path, today=datetime(2027, 1, 15, tzinfo=UTC))
+    assert loaded.version == "v20270115"
+
+
+def test_fixed_fields_come_from_the_mesh_alone(tmp_path):
+    mesh = mesh_diag(tmp_path / "core3")
+    model = awiesm3.model()
+    grids = {**model.grids, "core3": replace(model.grids["core3"], path=str(mesh))}
+    found = replace(Plugins.installed(), models={"awiesm3-lr": replace(model, grids=grids)})
+    fixed = ["ocean.areacello.ti-u-hxy-u.fx.glb", "ocean.volcello.ti-ol-hxy-sea.fx.glb"]
+    outcomes = run(RunFile.load(runfile(tmp_path, select=fixed)), found)  # no input files at all
+    assert [o.error for o in outcomes] == [None, None]
+    paths = [o.path for o in outcomes if o.path is not None]
+    area, volume = (xr.open_dataset(p) for p in paths)
+    assert paths[0].name.endswith("_r1i1p1f1.nc")  # no time range
+    assert "time" not in area.dims and "lev" not in area.dims
+    np.testing.assert_allclose(area["areacello"].values, CELL_AREA * np.arange(1, 7))
+    expected = nod_area(len(INTERFACES), 6)[:-1] * np.diff(INTERFACES)[:, None]
+    expected[expected == 0] = np.nan
+    np.testing.assert_allclose(volume["volcello"].values, expected)
+    assert np.isnan(volume["volcello"].values[0, 1])  # under the ice shelf
+    record = json.loads(
+        (
+            tmp_path / "cmorized" / "records" / paths[1].parent.name / f"{paths[1].stem}.json"
+        ).read_text()
+    )
+    assert record["inputs"]["level_area"] == {"grid": "core3", "path": str(mesh), "units": "m2"}
+
+
+def test_thickness_and_mass_come_from_the_mesh(tmp_path):
+    mesh = mesh_diag(tmp_path / "core3")
+    model = awiesm3.model()
+    grids = {**model.grids, "core3": replace(model.grids["core3"], path=str(mesh))}
+    found = replace(Plugins.installed(), models={"awiesm3-lr": replace(model, grids=grids)})
+    fixed = ["ocean.thkcello.ti-ol-hxy-sea.fx.glb", "ocean.masscello.ti-ol-hxy-sea.fx.glb"]
+    outcomes = run(RunFile.load(runfile(tmp_path, select=fixed)), found)
+    assert [o.error for o in outcomes] == [None, None]
+    thickness, mass = (xr.open_dataset(o.path) for o in outcomes)
+    wet = nod_area(len(INTERFACES), 6)[:-1] > 0
+    expected = np.where(wet, np.diff(INTERFACES)[:, None], np.nan)
+    np.testing.assert_allclose(thickness["thkcello"].values, expected)
+    assert np.isnan(thickness["thkcello"].values[0, 1])  # under the ice shelf, as volcello
+    assert thickness["thkcello"].attrs["units"] == "m"
+    np.testing.assert_allclose(mass["masscello"].values, 1030 * expected)
+    assert mass["masscello"].attrs["units"] == "kg m-2"
+
+
+def test_the_record_keeps_a_scale_that_was_assumed(tmp_path):
+    directory = outdata(tmp_path)
+    for year in (1850, 1851):
+        write(directory, "2t", "1", year=year, value=0.5)
+    clt = "atmos.clt.tavg-u-hxy-u.mon.glb"
+    runfile(tmp_path, select=[clt])
+    recipes = tmp_path / "recipes.yaml"
+    recipes.write_text(yaml.safe_dump({**yaml.safe_load(recipes.read_text()), clt: "`2t`"}))
+    [outcome] = run(RunFile.load(tmp_path / "run.yaml"))
+    assert outcome.error is None and outcome.path is not None
+    record = json.loads(
+        (
+            tmp_path
+            / "cmorized"
+            / "records"
+            / outcome.path.parent.name
+            / f"{outcome.path.stem}.json"
+        ).read_text()
+    )
+    assert record["conversion"] == {"scale": 100.0, "offset": 0.0}
+    assert record["assumed_scale"] == ["2t: '1' names no scale; read as a plain fraction"]
+
+
+def test_the_record_says_how_each_input_was_sampled(tmp_path):
+    outdata(tmp_path)
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[TASMAX])))
+    assert outcome.error is None and outcome.path is not None
+    record = json.loads(
+        (
+            tmp_path
+            / "cmorized"
+            / "records"
+            / outcome.path.parent.name
+            / f"{outcome.path.stem}.json"
+        ).read_text()
+    )
+    assert record["time_method"] == {"tasmax": "maximum (file)"}
+    assert "assumed_time_method" not in record
+
+
+def test_a_mean_cant_make_a_daily_maximum(tmp_path):
+    # the daily maximum output needs maxima; the 2 m mean has the right units and grid
+    directory = outdata(tmp_path)
+    for year in (1850, 1851):
+        write_native(directory, "tasmax", year=year, operation="average")
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[TASMAX])))
+    assert outcome.error is not None
+    assert "the output is a time maximum" in str(outcome.error)
+    assert outcome.error.problems == ("tasmax: mean (file)",)
+
+
+@pytest.mark.parametrize("recipe", ["tasmax", "time_mean(tasmax)"])
+def test_the_mean_of_daily_maxima_is_not_a_monthly_maximum(tmp_path, recipe):
+    # the input's method and units and the averaged time axis all fit: only this check sees it
+    monthly = "atmos.tas.tmax-h2m-hxy-u.mon.glb"
+    outdata(tmp_path)
+    runfile(tmp_path, select=[monthly])
+    recipes = tmp_path / "recipes.yaml"
+    recipes.write_text(yaml.safe_dump({**yaml.safe_load(recipes.read_text()), monthly: recipe}))
+    [outcome] = run(RunFile.load(tmp_path / "run.yaml"))
+    assert outcome.path is None and outcome.error is not None
+    assert "read a mon stream of time method maximum" in str(outcome.error)
+
+
+def test_point_inputs_with_time_bounds_were_read_as_means(tmp_path):
+    # XIOS says instant, but each step's bounds are a day apart: the file contradicts itself
+    directory = outdata(tmp_path)
+    for year in (1850, 1851):
+        path = write_native(directory, "tasmax", year=year, operation="average")
+        with netCDF4.Dataset(path, "a") as ds:
+            ds["tasmax"].online_operation = "instant"
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[TASMAX])))
+    assert outcome.error is not None
+    assert "point (instantaneous) inputs with time bounds" in str(outcome.error)
+
+
+SICONC = "seaIce.siconc.tavg-u-hxy-u.day.glb"
+
+
+def test_siconc_fills_ice_free_water_with_zero_and_writes_percent(tmp_path):
+    # a_ice is written only where there is ice; the description says missing means 0
+    mesh = mesh_diag(tmp_path / "core3")
+    model = awiesm3.model()
+    grids = {**model.grids, "core3": replace(model.grids["core3"], path=str(mesh))}
+    found = replace(Plugins.installed(), models={"awiesm3-lr": replace(model, grids=grids)})
+    directory = tmp_path / "outdata"
+    for year in (1850, 1851):
+        write_fesom(directory, "a_ice", "1", year=year, daily=True, value=0.25, missing=[2, 3, 4])
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[SICONC])), found)
+    assert outcome.error is None and outcome.path is not None
+    with xr.open_dataset(outcome.path) as ds:
+        assert ds.sizes["time"] == 730
+        np.testing.assert_allclose(ds["siconc"].values[0], [25, 25, 0, 0, 0, 25])
+        assert ds["siconc"].attrs["units"] == "%"
+    record = json.loads(
+        (
+            tmp_path
+            / "cmorized"
+            / "records"
+            / outcome.path.parent.name
+            / f"{outcome.path.stem}.json"
+        ).read_text()
+    )
+    assert record["inputs"]["a_ice"]["missing_means"] == "0.0"
+    assert record["inputs"]["a_ice"]["missing_note"].startswith("FESOM writes a_ice only")
+
+
+SICONC_MON = "seaIce.siconc.tavg-u-hxy-u.mon.glb"
+
+
+def test_monthly_siconc_is_the_mean_of_the_daily_fraction(tmp_path):
+    mesh = mesh_diag(tmp_path / "core3")
+    model = awiesm3.model()
+    grids = {**model.grids, "core3": replace(model.grids["core3"], path=str(mesh))}
+    found = replace(Plugins.installed(), models={"awiesm3-lr": replace(model, grids=grids)})
+    directory = tmp_path / "outdata"
+    for year in (1850, 1851):
+        write_fesom(directory, "a_ice", "1", year=year, daily=True, value=0.25, missing=[2, 3, 4])
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[SICONC_MON])), found)
+    assert outcome.error is None and outcome.path is not None
+    cftime = xr.coders.CFDatetimeCoder(use_cftime=True)
+    with xr.open_dataset(outcome.path, decode_times=cftime) as ds:
+        assert ds.sizes["time"] == 24
+        np.testing.assert_allclose(ds["siconc"].values[0], [25, 25, 0, 0, 0, 25])
+        assert str(ds["time_bnds"].values[1, 0]) == "1850-02-01 00:00:00"
+        assert ds["siconc"].attrs["cell_methods"] == "area: time: mean"
+    record = json.loads(
+        (
+            tmp_path
+            / "cmorized"
+            / "records"
+            / outcome.path.parent.name
+            / f"{outcome.path.stem}.json"
+        ).read_text()
+    )
+    assert record["time_mean"] == {
+        "to": "mon",
+        "periods": 24,
+        "input_steps": 730,
+        "from": "1850-01-01",
+        "until": "1852-01-01",
+    }
+
+
+def test_monthly_thickness_and_mass_come_from_hnode(tmp_path):
+    mesh = mesh_diag(tmp_path / "core3")
+    model = awiesm3.model()
+    grids = {**model.grids, "core3": replace(model.grids["core3"], path=str(mesh))}
+    found = replace(Plugins.installed(), models={"awiesm3-lr": replace(model, grids=grids)})
+    directory = tmp_path / "outdata"
+    for year in (1850, 1851):
+        write_fesom(directory, "hnode", "m", year=year, value=5.0, missing=[1])
+    monthly = ["ocean.thkcello.tavg-ol-hxy-sea.mon.glb", "ocean.masscello.tavg-ol-hxy-sea.mon.glb"]
+    outcomes = run(RunFile.load(runfile(tmp_path, select=monthly)), found)
+    assert [o.error for o in outcomes] == [None, None]
+    thickness, mass = (xr.open_dataset(o.path) for o in outcomes)
+    assert thickness.sizes["time"] == 24
+    assert thickness["thkcello"].attrs["units"] == "m"
+    np.testing.assert_allclose(mass["masscello"].values, 1030 * thickness["thkcello"].values)
+    assert mass["masscello"].attrs["units"] == "kg m-2"
+    assert np.isnan(thickness["thkcello"].values[0, :, 1]).all()  # a missing node stays missing
+
+
+def with_grids(tmp_path, grids, select=(SICONC,)):
+    given = {"directory": "outdata", "years": [1850, 1851], "grids": grids}
+    return RunFile.load(runfile(tmp_path, select=list(select), input=given))
+
+
+def test_the_run_file_says_where_the_mesh_is(tmp_path):
+    (tmp_path / "meshes").mkdir()
+    mesh = mesh_diag(tmp_path / "meshes" / "core3")
+    for year in (1850, 1851):
+        write_fesom(tmp_path / "outdata", "a_ice", "1", year=year, daily=True, value=0.25)
+    [outcome] = run(with_grids(tmp_path, {"core3": "meshes/core3"}))  # relative to the run file
+    assert outcome.error is None and outcome.path is not None
+    record = json.loads(
+        (
+            tmp_path
+            / "cmorized"
+            / "records"
+            / outcome.path.parent.name
+            / f"{outcome.path.stem}.json"
+        ).read_text()
+    )
+    assert record["grid_path"] == str(mesh)
+
+
+def test_without_the_mesh_only_its_outputs_are_refused(tmp_path):
+    outdata(tmp_path)
+    for year in (1850, 1851):
+        write_fesom(tmp_path / "outdata", "a_ice", "1", year=year, daily=True, value=0.25)
+    ice, tas = run(RunFile.load(runfile(tmp_path, select=[SICONC, TAS])))
+    assert tas.error is None
+    assert str(ice.error) == (
+        "[edge] grid 'core3': the run file doesn't say where the mesh is; "
+        "add input.grids: {core3: <folder with fesom.mesh.diag.nc>}"
+    )
+
+
+@pytest.mark.parametrize("command", [run, diagnose])
+def test_a_path_for_a_grid_that_takes_none_is_refused(tmp_path, command):
+    with pytest.raises(MipwrightError) as err:
+        command(with_grids(tmp_path, {"core2": "x", "oifs_remapped": "y"}))
+    assert err.value.layer == "edge"
+    assert [p.split(":")[0] for p in err.value.problems] == [
+        "input.grids.core2",
+        "input.grids.oifs_remapped",
+    ]
+    assert err.value.problems[0].endswith("(such grids: core3)")
+
+
+@pytest.mark.parametrize("grids", [["core3"], {"core3": None}, {"core3": ""}, "core3"])
+def test_grids_is_a_mapping_of_names_to_paths(tmp_path, grids):
+    with pytest.raises(MipwrightError, match=r"input\.grids: .*, expected a mapping of grid names"):
+        with_grids(tmp_path, grids)
+
+
+def test_a_new_version_keeps_the_record_of_the_old_one(tmp_path):
+    outdata(tmp_path)
+    records = []
+    for version in ("v20261220", "v20261221"):
+        output = {"root": "cmorized", "version": version}
+        [outcome] = run(RunFile.load(runfile(tmp_path, select=[TAS], output=output)))
+        assert outcome.error is None and outcome.path is not None
+        records.append(tmp_path / "cmorized" / "records" / version / f"{outcome.path.stem}.json")
+    assert [
+        version in json.loads(r.read_text())["output"]
+        for r, version in zip(records, ("v20261220", "v20261221"), strict=True)
+    ] == [True, True]
+
+
+def broken_reader(error):
+    """The installed plugins with a reader that raises ``error`` for ``2t`` only."""
+    found = Plugins.installed()
+    reader = cast(Any, found.readers["xios"])
+
+    class Broken:
+        name = "xios"
+
+        def files(self, variable, directory, year):
+            return reader.files(variable, directory, year)
+
+        def read(self, files, variables, geometry):
+            if any(v.name == "2t" for v in variables):
+                raise error
+            return reader.read(files, variables, geometry)
+
+    return replace(found, readers={**found.readers, "xios": Broken()})
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (OSError("NetCDF: HDF error"), "[model] OSError: NetCDF: HDF error"),
+        (KeyError("lat"), "[plugin] unexpected KeyError: 'lat'"),
+    ],
+)
+def test_one_outputs_crash_does_not_stop_the_others(tmp_path, error, said):
+    outdata(tmp_path)
+    found = broken_reader(error)
+    runs = RunFile.load(runfile(tmp_path, select=[TAS, RSUT]))
+    outcomes = {o.branded: o for o in run(runs, found)}
+    assert outcomes[RSUT].error is None
+    assert str(outcomes[TAS].error).startswith(said)
+    d = diagnose(runs, found)
+    assert d[TAS]["read"].status == "failed" and d[TAS]["read"].problems[0] == said
+    assert d[RSUT]["read"].status == "ok"
+
+
+def test_no_output_is_published_when_its_record_cant_be_written(tmp_path, monkeypatch):
+    outdata(tmp_path)
+    monkeypatch.setattr("mipwright.run.cmip_versions", lambda: {"tables": np.float32(1)})
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[TAS])))
+    assert "not JSON serializable" in str(outcome.error)
+    assert not list((tmp_path / "cmorized").rglob("*.nc"))
+
+
+def test_a_grid_fields_numpy_attributes_go_into_the_record(tmp_path):
+    mesh = mesh_diag(tmp_path / "core3")
+    model = awiesm3.model()
+    provider = Plugins.installed().grids["fesom_mesh"]
+
+    class WithNumbers:
+        name = "fesom_mesh"
+
+        def geometry(self, grid, sample):
+            made = provider.geometry(grid, sample)
+            made.fields["cell_area"].attrs["earth_radius"] = np.float32(6371000)
+            return made
+
+    grids = {**model.grids, "core3": replace(model.grids["core3"], path=str(mesh))}
+    found = Plugins.installed()
+    found = replace(
+        found,
+        models={"awiesm3-lr": replace(model, grids=grids)},
+        grids={**found.grids, "fesom_mesh": WithNumbers()},
+    )
+    area = "ocean.areacello.ti-u-hxy-u.fx.glb"
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[area])), found)
+    assert outcome.error is None and outcome.path is not None
+
+
+def load_problems(tmp_path, **changes):
+    with pytest.raises(MipwrightError) as err:
+        RunFile.load(runfile(tmp_path, **changes))
+    return err.value.problems
+
+
+@pytest.mark.parametrize("select", [[], None, TAS])
+def test_select_is_a_list_with_something_in_it(tmp_path, select):
+    """An empty list ran every recipe."""
+    assert load_problems(tmp_path, select=select) == (
+        f"select: {select!r}, expected a list of branded names; leave select out for every recipe",
+    )
+
+
+def test_an_output_selected_twice(tmp_path, capsys):
+    assert load_problems(tmp_path, select=[TAS, RSUT, TAS]) == (f"select: {TAS!r} is listed twice",)
+    outdata(tmp_path)
+    assert main(["run", str(runfile(tmp_path)), "--only", TAS, "--only", TAS]) == 0
+    assert capsys.readouterr().out.count("ok  ") == 1
+
+
+def test_unknown_keys_and_blank_paths_in_input_and_output(tmp_path):
+    problems = load_problems(
+        tmp_path,
+        input={"directory": "outdata", "years": [1850, 1851], "month": [3, 5]},
+        output={"root": None, "versoin": "v20261220", "version": "2026"},
+    )
+    assert problems == (
+        "input.month: unknown key (known: directory, years, months, grids)",
+        "output.versoin: unknown key (known: root, version)",
+        "output.root: None, expected a path",
+        "output.version: '2026', expected v and a date, like v20261222",
+    )
+
+
+def test_sections_that_are_not_mappings(tmp_path):
+    problems = load_problems(tmp_path, input="outdata", identity="AWI")
+    assert problems[0] == "input: 'outdata', expected a mapping (directory, years, months, grids)"
+    assert "identity: 'AWI', expected a mapping" in problems
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [("", "expected branded names with their recipes"), (f"{TAS}:\n", "no recipe after the name")],
+)
+def test_a_recipes_file_with_nothing_in_it(tmp_path, text, said):
+    path = runfile(tmp_path, select=[TAS])
+    (tmp_path / "recipes.yaml").write_text(text)
+    with pytest.raises(MipwrightError) as err:
+        RunFile.load(path)
+    assert len(err.value.problems) == 1 and err.value.problems[0].endswith(said)
+
+
+def test_an_output_whose_record_cant_be_written_is_removed(tmp_path, monkeypatch):
+    """It stayed without a record, and the next run refused to overwrite it."""
+    outdata(tmp_path)
+    runs = RunFile.load(runfile(tmp_path, select=[TAS]))
+    real = os.replace
+
+    def full(source, target):
+        if str(target).endswith(".json"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(source, target)
+
+    with monkeypatch.context() as m:
+        m.setattr("mipwright.run.os.replace", full)
+        [outcome] = run(runs)
+    assert str(outcome.error).startswith("[edge] can't write the run record, so tas_")
+    assert [p for p in (tmp_path / "cmorized").rglob("*") if p.is_file()] == []
+    [again] = run(runs)
+    assert again.error is None and again.path is not None and again.path.is_file()
+
+
+def test_the_output_periods_are_worked_out_once(tmp_path, monkeypatch):
+    mesh_diag(tmp_path / "core3")
+    for year in (1850, 1851):
+        write_fesom(tmp_path / "outdata", "a_ice", "1", year=year, daily=True, value=0.25)
+    calls = []
+    real = timemean.periods
+    monkeypatch.setattr("mipwright.recipe.evaluate.periods", lambda *a: calls.append(a) or real(*a))
+    given = {"directory": "outdata", "years": [1850, 1851], "grids": {"core3": "core3"}}
+    [outcome] = run(RunFile.load(runfile(tmp_path, select=[SICONC_MON], input=given)))
+    assert outcome.error is None and len(calls) == 1

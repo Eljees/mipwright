@@ -1,0 +1,67 @@
+<svg class="mw" viewBox="0 0 960 434" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i14-title i14-desc">
+<title id="i14-title">Where an input&#x27;s units come from</title>
+<desc id="i14-desc">The file says K, the model description says nothing : K (file). The file says no units, the model description says units: J m-2 : J m-2 (declared). The file says 1, the model description says units: &quot;%&quot; names the scale: % (refined). The file says [mmol/m3], the model description says units_correction: found, units, reason: umol m-3 (corrected). The file says 1, the model description says nothing : 1, a plain fraction (assumed: see the run record). The file says degC, the model description says units: K : refused (one of them is wrong).</desc>
+<defs><marker id="i14-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<text class="h model-t" x="20" y="28">the file says</text>
+<text class="h model-t" x="270" y="28">the model description says</text>
+<text class="h core-t" x="610" y="28">mipwright uses</text>
+<path class="line" d="M20,38 H220"/>
+<path class="line" d="M270,38 H560"/>
+<path class="line" d="M610,38 H940"/>
+<rect class="paper" x="20" y="52" width="200" height="50" rx="8"/>
+<text class="code" x="34" y="82">K</text>
+<text class="h" x="245" y="82" text-anchor="middle">+</text>
+<rect class="paper" x="270" y="52" width="290" height="50" rx="8"/>
+<text class="s" x="284" y="82">nothing</text>
+<path class="line" d="M562,77 H606" marker-end="url(#i14-arrow)"/>
+<rect class="ok" x="610" y="52" width="330" height="50" rx="8"/>
+<text class="code" x="624" y="74">K</text>
+<text class="s" x="624" y="92">file</text>
+<rect class="paper" x="20" y="114" width="200" height="50" rx="8"/>
+<text class="s" x="34" y="144">no units</text>
+<text class="h" x="245" y="144" text-anchor="middle">+</text>
+<rect class="model" x="270" y="114" width="290" height="50" rx="8"/>
+<text class="code" x="284" y="144">units: J m-2</text>
+<path class="line" d="M562,139 H606" marker-end="url(#i14-arrow)"/>
+<rect class="ok" x="610" y="114" width="330" height="50" rx="8"/>
+<text class="code" x="624" y="136">J m-2</text>
+<text class="s" x="624" y="154">declared</text>
+<rect class="paper" x="20" y="176" width="200" height="50" rx="8"/>
+<text class="code" x="34" y="206">1</text>
+<text class="h" x="245" y="206" text-anchor="middle">+</text>
+<rect class="model" x="270" y="176" width="290" height="50" rx="8"/>
+<text class="code" x="284" y="198">units: &quot;%&quot;</text>
+<text class="s" x="284" y="216">names the scale</text>
+<path class="line" d="M562,201 H606" marker-end="url(#i14-arrow)"/>
+<rect class="ok" x="610" y="176" width="330" height="50" rx="8"/>
+<text class="code" x="624" y="198">%</text>
+<text class="s" x="624" y="216">refined</text>
+<rect class="paper" x="20" y="238" width="200" height="50" rx="8"/>
+<text class="code" x="34" y="268">[mmol/m3]</text>
+<text class="h" x="245" y="268" text-anchor="middle">+</text>
+<rect class="model" x="270" y="238" width="290" height="50" rx="8"/>
+<text class="code" x="284" y="260">units_correction:</text>
+<text class="s" x="284" y="278">found, units, reason</text>
+<path class="line" d="M562,263 H606" marker-end="url(#i14-arrow)"/>
+<rect class="ok" x="610" y="238" width="330" height="50" rx="8"/>
+<text class="code" x="624" y="260">umol m-3</text>
+<text class="s" x="624" y="278">corrected</text>
+<rect class="paper" x="20" y="300" width="200" height="50" rx="8"/>
+<text class="code" x="34" y="330">1</text>
+<text class="h" x="245" y="330" text-anchor="middle">+</text>
+<rect class="paper" x="270" y="300" width="290" height="50" rx="8"/>
+<text class="s" x="284" y="330">nothing</text>
+<path class="line" d="M562,325 H606" marker-end="url(#i14-arrow)"/>
+<rect class="run" x="610" y="300" width="330" height="50" rx="8"/>
+<text class="code" x="624" y="322">1, a plain fraction</text>
+<text class="s" x="624" y="340">assumed: see the run record</text>
+<rect class="paper" x="20" y="362" width="200" height="50" rx="8"/>
+<text class="code" x="34" y="392">degC</text>
+<text class="h" x="245" y="392" text-anchor="middle">+</text>
+<rect class="model" x="270" y="362" width="290" height="50" rx="8"/>
+<text class="code" x="284" y="392">units: K</text>
+<path class="line" d="M562,387 H606" marker-end="url(#i14-arrow)"/>
+<rect class="stop" x="610" y="362" width="330" height="50" rx="8"/>
+<text class="h stop-t" x="624" y="384">refused</text>
+<text class="s" x="624" y="402">one of them is wrong</text>
+</svg>

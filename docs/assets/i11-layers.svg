@@ -1,0 +1,65 @@
+<svg class="mw" viewBox="0 0 960 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i11-title i11-desc">
+<title id="i11-title">The layers, and what each one knows</title>
+<desc id="i11-desc">Data moves from model files through the reader to the canonical form, through the recipe to a canonical result, and through finishing to the CMIP7 file. The model description feeds the reader. The spec, compiled from the CMIP7 tables, feeds finishing with its axis kinds. The recipe has no connection to the spec. Below, what each layer may import: model description and readers know the canonical form; recipe knows the canonical form; spec knows none of the others; axis kinds and finishing know the canonical form and the spec; run and diagnose join them all.</desc>
+<defs><marker id="i11-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<text class="h" x="20" y="24">how data moves</text>
+<rect class="model" x="20" y="110" width="116" height="56" rx="8"/>
+<text class="h" x="78" y="143" text-anchor="middle">model files</text>
+<rect class="model" x="172" y="110" width="116" height="56" rx="8"/>
+<text class="h" x="230" y="143" text-anchor="middle">reader</text>
+<rect class="paper" x="324" y="110" width="136" height="56" rx="8"/>
+<text class="h" x="392" y="134" text-anchor="middle">canonical</text>
+<text class="h" x="392" y="153" text-anchor="middle">form</text>
+<rect class="recipe" x="496" y="110" width="116" height="56" rx="8"/>
+<text class="h" x="554" y="143" text-anchor="middle">recipe</text>
+<rect class="core" x="648" y="110" width="140" height="56" rx="8"/>
+<text class="h" x="718" y="134" text-anchor="middle">finishing</text>
+<text class="s" x="718" y="153" text-anchor="middle">axis kinds</text>
+<rect class="ok" x="824" y="110" width="116" height="56" rx="8"/>
+<text class="h" x="882" y="143" text-anchor="middle">CMIP7 file</text>
+<path class="line" d="M138,138 H168" marker-end="url(#i11-arrow)"/>
+<path class="line" d="M290,138 H320" marker-end="url(#i11-arrow)"/>
+<path class="line" d="M462,138 H492" marker-end="url(#i11-arrow)"/>
+<path class="line" d="M614,138 H644" marker-end="url(#i11-arrow)"/>
+<path class="line" d="M790,138 H820" marker-end="url(#i11-arrow)"/>
+<rect class="model" x="145" y="40" width="170" height="40" rx="8"/>
+<text class="h" x="230" y="65" text-anchor="middle">model description</text>
+<path class="line" d="M230,82 V106" marker-end="url(#i11-arrow)"/>
+<rect class="spec" x="633" y="40" width="170" height="40" rx="8"/>
+<text class="h" x="718" y="65" text-anchor="middle">spec (CMIP7 tables)</text>
+<path class="line" d="M718,82 V106" marker-end="url(#i11-arrow)"/>
+<path class="dash" d="M554,106 V60 H629"/>
+<rect class="stop" x="510" y="46" width="88" height="28" rx="8"/>
+<text class="s stop-t" x="554" y="64" text-anchor="middle">no access</text>
+<text class="h" x="20" y="214">what each layer may know about</text>
+<path class="line" d="M20,224 H940"/>
+<rect class="model" x="20" y="238" width="210" height="36" rx="8"/>
+<text class="h" x="34" y="261">model, readers</text>
+<rect class="paper" x="270" y="241" width="130" height="30" rx="8"/>
+<text class="s" x="335.0" y="260" text-anchor="middle">canonical form</text>
+<rect class="recipe" x="20" y="284" width="210" height="36" rx="8"/>
+<text class="h" x="34" y="307">recipe</text>
+<rect class="paper" x="270" y="287" width="130" height="30" rx="8"/>
+<text class="s" x="335.0" y="306" text-anchor="middle">canonical form</text>
+<rect class="spec" x="20" y="330" width="210" height="36" rx="8"/>
+<text class="h" x="34" y="353">spec</text>
+<text class="s" x="270" y="352">none of the others: only the tables and vocabularies</text>
+<rect class="core" x="20" y="376" width="210" height="36" rx="8"/>
+<text class="h" x="34" y="399">axis kinds, finishing</text>
+<rect class="paper" x="270" y="379" width="130" height="30" rx="8"/>
+<text class="s" x="335.0" y="398" text-anchor="middle">canonical form</text>
+<rect class="spec" x="616" y="379" width="90" height="30" rx="8"/>
+<text class="s" x="661.0" y="398" text-anchor="middle">spec</text>
+<rect class="run" x="20" y="422" width="210" height="36" rx="8"/>
+<text class="h" x="34" y="445">run, diagnose</text>
+<rect class="paper" x="270" y="425" width="130" height="30" rx="8"/>
+<text class="s" x="335.0" y="444" text-anchor="middle">canonical form</text>
+<rect class="model" x="412" y="425" width="90" height="30" rx="8"/>
+<text class="s" x="457.0" y="444" text-anchor="middle">model</text>
+<rect class="recipe" x="514" y="425" width="90" height="30" rx="8"/>
+<text class="s" x="559.0" y="444" text-anchor="middle">recipe</text>
+<rect class="spec" x="616" y="425" width="90" height="30" rx="8"/>
+<text class="s" x="661.0" y="444" text-anchor="middle">spec</text>
+<rect class="core" x="718" y="425" width="150" height="30" rx="8"/>
+<text class="s" x="793.0" y="444" text-anchor="middle">kinds, finishing</text>
+</svg>

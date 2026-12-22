@@ -1,0 +1,74 @@
+---
+hide:
+  - toc
+---
+
+# Design
+
+## Goals
+
+- A new model needs no change to the core: a model package (mostly data) and recipes for the
+  variables that are computed.
+- A new kind of structure (ocean depth, a mesh layout, a mask) is one new module and its tests,
+  with no edits to existing modules.
+- A direct variable is one line (`tas: 2t`). A wrong recipe is refused before any data is read,
+  with a message that names the problem and the layer it is in.
+- A contributor can write a working model plugin in a day, with the conformance kit telling them
+  what is missing.
+
+## Layers
+
+Data moves through the layers in this order, and code only imports in the same direction
+(`tests/test_layers.py` enforces it):
+
+<figure class="mw-figure">
+--8<-- "i11-layers.svg"
+<figcaption>The way of the data, and what each layer may import. <a href="concepts/layers.md">Layers</a>
+says why.</figcaption>
+</figure>
+
+| Layer | Module | Owned by | Knows about |
+|-------|--------|----------|-------------|
+| Model description | `model/` | model plugin | its grids, streams (sets of files) and variables |
+| Canonical form | `canonical.py` | core | nothing model- or CMIP-specific |
+| Recipe | `recipe/` | user | model variable names, operations |
+| Spec | `spec/` | core | data request, CMOR tables, CVs |
+| Axis kinds | `kinds/` | core or plugin | one kind of axis: finishing and checks |
+| Finishing | `finish.py` | core | the fixed sequence from a result to the output |
+| Edges | `write.py`, `run.py`, `diagnose.py` | core | files, run files, run records |
+
+Errors carry their layer (`[recipe] ...`, `[model] ...`) so a user knows which file to fix.
+
+## Canonical form
+
+The contract between readers and everything after them. Fixed names by role: `time`, `lat`/`lon`
+or `cell` (with `lat_vertices`/`lon_vertices`), `level` with `positive` and `level_kind`, masks
+as boolean `mask_<name>`. Data variables keep the model's names and carry `units`. The full
+definition is the docstring of `canonical.py`; `canonical.problems()` checks it without reading
+any data.
+
+## Recipes
+
+One expression per output over the model's variables: names, numbers, `+ - * /` and calls of
+registered operations (`deaccumulate`, `scale`, `time_mean`, `surface_layer`,
+`above_surface`, `wind_speed`, `relative_humidity`, `specific_humidity`). A name is a quantity, not a
+set of files: the run reads it from its only stream, or the one at the output's frequency, or
+the one the recipe names (`` `NPPn@fesom_day` ``; ADR 0020). Units are never written:
+they follow from the inputs through each operation, and finishing converts to the spec's units
+or refuses. Recipes don't see the spec.
+
+## Finishing
+
+A fixed sequence, not user steps: for each axis of the spec, its kind finishes the canonical
+data (names, values, bounds, attributes); then the variable's own attributes, cell measures and
+encoding. An output for a latitude band (`30S-90S`) then keeps only the cells whose centre is in
+the band (ADR 0021). Each kind brings the checks for its axis, and all checks run on the result
+and again on the written file.
+
+## Extension points
+
+Entry point groups in `plugins.py`: models, readers, grids, kinds, operations. Built-ins
+register through the same groups. A name registered twice is an error naming both plugins.
+`conformance.py` checks a model plugin against these interfaces on its own files.
+
+What works today and what comes next is on the [Status](status.md) page.

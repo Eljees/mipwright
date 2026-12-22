@@ -1,0 +1,109 @@
+# The documentation site. Build with: uv run --group docs zensical build
+# Preview while writing:             uv run --group docs zensical serve
+[project]
+site_name = "mipwright"
+site_description = "CMORization where a model plugs in as data and every output is checked"
+docs_dir = "docs"
+site_dir = "site"
+extra_css = ["stylesheets/extra.css"]
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = [
+    { "Quick start" = "quickstart.md" },
+    { "Why mipwright" = "why.md" },
+    { "The journey of one output" = "journey.md" },
+  ] },
+  { "Using mipwright" = [
+    "using/index.md",
+    { "The run file" = "using/run-file.md" },
+    { "Writing recipes" = "using/recipes.md" },
+    { "Reading a diagnose report" = "using/diagnose.md" },
+    { "Files and records" = "using/records.md" },
+    { "When mipwright says no" = "using/refusals.md" },
+  ] },
+  { "Adding your model" = [
+    "plugin/index.md",
+    { "1. A package with entry points" = "plugin/package.md" },
+    { "2. Describing the model" = "plugin/model.md" },
+    { "3. The reader" = "plugin/reader.md" },
+    { "4. Recipes and reviews" = "plugin/recipes.md" },
+    { "5. Test files and the conformance kit" = "plugin/testing.md" },
+    { "6. The first real run" = "plugin/first-run.md" },
+  ] },
+  { "Concepts" = [
+    "concepts/index.md",
+    { "Layers" = "concepts/layers.md" },
+    { "The canonical form" = "concepts/canonical-form.md" },
+    { "Units" = "concepts/units.md" },
+    { "Streams and variables" = "concepts/streams.md" },
+    { "Time methods" = "concepts/time-methods.md" },
+    { "Axis kinds and finishing" = "concepts/axis-kinds.md" },
+  ] },
+  { "Reference" = [
+    "reference/index.md",
+    { "Command line" = "reference/cli.md" },
+    { "Run file" = "reference/run-file.md" },
+    { "Recipes" = "reference/recipes.md" },
+    { "Model description" = "reference/model-description.md" },
+    { "Canonical form" = "reference/canonical-form.md" },
+    { "Python" = "reference/python.md" },
+  ] },
+  { "Development" = [
+    "development/index.md",
+    { "What the tests protect" = "development/tests.md" },
+    { "A new operation" = "development/new-operation.md" },
+    { "A new axis kind" = "development/new-axis-kind.md" },
+    { "Design" = "design.md" },
+    { "Decisions" = "development/decisions.md" },
+  ] },
+  { "Status" = "status.md" },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.code.annotate",
+  "content.code.copy",
+  "content.tooltips",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true
+# Diagrams are SVG files in docs/assets/, included inline so they follow the light/dark scheme.
+# The quick start shows its example's own recipes file, from examples/.
+pymdownx.snippets.base_path = ["docs/assets", "."]
+pymdownx.snippets.check_paths = true

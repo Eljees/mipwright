@@ -1,0 +1,216 @@
+"""Averaging over time, to the output's frequency (ADR 0017).
+
+Two parts, so correctness is settled before any data is computed:
+
+- ``periods(bounds, frequency)`` reads the input's time bounds only (a few numbers per step,
+  already in memory) and says which input steps make each output period, with their weights. It
+  refuses a step that reaches across a period's edge and a period the steps don't cover from
+  start to end (a gap, a partial month), every one at once.
+- ``mean(x, found)`` builds the weighted mean lazily: nothing is read until the result is
+  written. A missing value in a step makes its period missing (no ``skipna``): values whose
+  missing means something known were filled in by the read stage (ADR 0016).
+
+Output bounds are [period start, next period start), in the model's calendar; the time stamp
+is in the middle. Weights are the steps' lengths, so steps of different lengths average right.
+
+>>> import cftime, numpy as np, xarray as xr
+>>> days = [cftime.DatetimeNoLeap(1850, 1, 1) + np.timedelta64(d, "D").item() for d in range(60)]
+>>> edges = days + [cftime.DatetimeNoLeap(1850, 3, 2)]
+>>> bounds = xr.DataArray(np.array([edges[:-1], edges[1:]]).T, dims=("time", "bound"))
+>>> found = periods(bounds[:59], "mon", "a_ice")
+>>> [str(t) for t in found.bounds[:, 0]], [str(t) for t in found.stamps]
+(['1850-01-01 00:00:00', '1850-02-01 00:00:00'], ['1850-01-16 12:00:00', '1850-02-15 00:00:00'])
+>>> periods(bounds, "mon", "a_ice")
+Traceback (most recent call last):
+...
+mipwright.errors.MipwrightError: [recipe] time_mean(a_ice): the input doesn't cover each mon
+  - ... (gap or partial mon): 1850-03: steps from 1850-03-01 00:00:00 to 1850-03-02 00:00:00
+"""
+
+import datetime
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from mipwright import canonical
+from mipwright.errors import MipwrightError
+
+FREQUENCIES = ("3hr", "6hr", "day", "mon", "yr")
+"""Output frequencies a time mean can make."""
+HOURS = {"3hr": 3, "6hr": 6}
+"""The periods of these start at midnight and every so many hours after it."""
+
+_MIDNIGHT = {"hour": 0, "minute": 0, "second": 0, "microsecond": 0}
+
+
+@dataclass(frozen=True)
+class Periods:
+    """Which input steps make each output period. ``steps`` holds one slice of input steps per
+    period, ``weights`` each input step's length in seconds, ``bounds`` (periods x 2) and
+    ``stamps`` the output time axis, of the input's time type (cftime or datetime64)."""
+
+    frequency: str
+    steps: tuple[slice, ...]
+    weights: np.ndarray
+    bounds: np.ndarray
+    stamps: np.ndarray
+
+
+def periods(bounds: xr.DataArray, frequency: str, what: str) -> Periods:
+    """The output periods of ``frequency`` the input steps with ``bounds`` make; ``what`` names
+    the input in errors. Every problem is reported at once."""
+    where = f"time_mean({what})"
+    if frequency not in FREQUENCIES:
+        raise MipwrightError(
+            "recipe",
+            f"{where}: can't average to {frequency!r}; one of {', '.join(FREQUENCIES)}",
+        )
+    values = np.asarray(bounds.values)
+    lo, hi = _times(values[:, 0]), _times(values[:, 1])
+    runs: list[tuple[Any, int, int]] = []  # (period start, first step, step after the last)
+    for i, t in enumerate(lo):
+        start = _floor(t, frequency)
+        if runs and runs[-1][0] == start:
+            runs[-1] = (start, runs[-1][1], i + 1)
+        else:
+            runs.append((start, i, i + 1))
+    problems: list[str] = []
+    starts = [r[0] for r in runs]
+    if len(set(starts)) != len(starts) or starts != sorted(starts):
+        problems.append("time steps out of order")
+    crossing, uncovered = [], []
+    for start, i0, i1 in runs:
+        end = _next(start, frequency)
+        crossing += [f"{lo[i]} to {hi[i]}" for i in range(i0, i1) if hi[i] > end]
+        touching = all(hi[i] == lo[i + 1] for i in range(i0, i1 - 1))
+        if not (lo[i0] == start and hi[i1 - 1] == end and touching):
+            uncovered.append(f"{_label(start, frequency)}: steps from {lo[i0]} to {hi[i1 - 1]}")
+    if crossing:
+        problems.append(f"steps reaching into the next {frequency}: {', '.join(crossing[:3])}")
+    if uncovered:
+        problems.append(
+            f"the input doesn't cover each {frequency} from start to end (gap or partial "
+            f"{frequency}): {', '.join(uncovered[:3])}" + (" ..." if len(uncovered) > 3 else "")
+        )
+    if problems:
+        detail = f"the input doesn't cover each {frequency}" if uncovered else problems[0]
+        raise MipwrightError("recipe", f"{where}: {detail}", tuple(problems))
+    out = [(s, _next(s, frequency)) for s in starts]
+    weights = np.array([(b - a).total_seconds() for a, b in zip(lo, hi, strict=True)])
+    return Periods(
+        frequency,
+        tuple(slice(i0, i1) for _, i0, i1 in runs),
+        weights,
+        _like(values, [t for pair in out for t in pair]).reshape(-1, 2),
+        _like(values, [a + (b - a) / 2 for a, b in out]),
+    )
+
+
+def mean(x: xr.DataArray, found: Periods) -> xr.DataArray:
+    """The mean of ``x`` over each period, weighted by step length; lazy. Refuses accumulated
+    data: a sum over steps must be a rate first (``deaccumulate``)."""
+    if x.attrs.get(canonical.ACCUMULATED):
+        raise MipwrightError(
+            "recipe",
+            f"time_mean({x.name or 'expression'}): accumulated over "
+            f"{x.attrs[canonical.ACCUMULATED]}; deaccumulate it first",
+        )
+    if canonical.TIME not in x.dims:
+        name = x.name or "expression"
+        raise MipwrightError(
+            "recipe",
+            f"time_mean({name}): has no time axis; put it in the time_mean of a field that has "
+            f"one, like time_mean(x * {name})",
+        )
+    time = x[canonical.TIME]
+    k = _equal_steps(found)
+    out = _mean_reshaped(x, found, k) if k else _mean_per_period(x, found)
+    stamps = xr.Variable(canonical.TIME, found.stamps, attrs=dict(time.attrs))
+    stamps.encoding = {k: v for k, v in time.encoding.items() if k in ("calendar", "units")}
+    out = out.assign_coords({canonical.TIME: stamps})
+    out.attrs = dict(x.attrs)
+    return out.rename(x.name)
+
+
+def _equal_steps(found: Periods) -> int | None:
+    """The number of steps in every period, when it is the same for all (hourly to daily);
+    ``None`` when it differs (daily to monthly)."""
+    lengths = {s.stop - s.start for s in found.steps}
+    return lengths.pop() if len(lengths) == 1 else None
+
+
+def _mean_reshaped(x: xr.DataArray, found: Periods, k: int) -> xr.DataArray:
+    """Periods of ``k`` steps each: time reshaped to (period, step), one weighted sum. The task
+    graph grows with the chunks, not with the periods (a century of hourly data to daily
+    means is 36 524 periods)."""
+    x = x.drop_vars(canonical.TIME, errors="ignore")
+    if x.chunks is not None:  # whole periods in each chunk, so the reshape moves no data
+        size = max(x.chunksizes[canonical.TIME])
+        x = x.chunk({canonical.TIME: max(k, size // k * k)})
+    w = found.weights.reshape(-1, k)
+    weights = xr.DataArray(w / w.sum(axis=1, keepdims=True), dims=(canonical.TIME, "_step"))
+    steps = x.coarsen({canonical.TIME: k}).construct({canonical.TIME: (canonical.TIME, "_step")})
+    return (steps * weights).sum("_step", skipna=False)
+
+
+def _mean_per_period(x: xr.DataArray, found: Periods) -> xr.DataArray:
+    """Periods of different lengths: one slice and weighted sum each."""
+    parts = []
+    for steps in found.steps:
+        w = found.weights[steps]
+        weights = xr.DataArray(w / w.sum(), dims=canonical.TIME)
+        part = x.isel({canonical.TIME: steps}).drop_vars(canonical.TIME, errors="ignore")
+        parts.append((part * weights).sum(canonical.TIME, skipna=False))
+    return xr.concat(parts, dim=canonical.TIME, coords="minimal", compat="override")
+
+
+def _times(values: np.ndarray) -> list[Any]:
+    """cftime values as they are; datetime64 as pandas timestamps (both have ``replace``)."""
+    if np.issubdtype(values.dtype, np.datetime64):
+        return [pd.Timestamp(t) for t in values]
+    return list(values)
+
+
+def _like(values: np.ndarray, times: list[Any]) -> np.ndarray:
+    """``times`` as an array of the type ``values`` has."""
+    if np.issubdtype(values.dtype, np.datetime64):
+        return np.array([pd.Timestamp(t).to_datetime64() for t in times]).astype(values.dtype)
+    out = np.empty(len(times), dtype=object)
+    out[:] = times
+    return out
+
+
+def _floor(t: Any, frequency: str) -> Any:
+    """The start of the period of ``frequency`` that holds ``t``."""
+    if frequency in HOURS:
+        return t.replace(**{**_MIDNIGHT, "hour": t.hour - t.hour % HOURS[frequency]})
+    if frequency == "day":
+        return t.replace(**_MIDNIGHT)
+    if frequency == "mon":
+        return t.replace(day=1, **_MIDNIGHT)
+    return t.replace(month=1, day=1, **_MIDNIGHT)
+
+
+def _next(start: Any, frequency: str) -> Any:
+    """The start of the period after the one starting at ``start``."""
+    if frequency in HOURS:
+        return start + datetime.timedelta(hours=HOURS[frequency])
+    if frequency == "day":
+        return start + datetime.timedelta(days=1)
+    if frequency == "mon":
+        if start.month == 12:
+            return start.replace(year=start.year + 1, month=1)
+        return start.replace(month=start.month + 1)
+    return start.replace(year=start.year + 1)
+
+
+def _label(start: Any, frequency: str) -> str:
+    if frequency == "yr":
+        return f"{start.year:04d}"
+    if frequency == "mon":
+        return f"{start.year:04d}-{start.month:02d}"
+    day = f"{start.year:04d}-{start.month:02d}-{start.day:02d}"
+    return f"{day}T{start.hour:02d}" if frequency in HOURS else day

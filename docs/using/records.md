@@ -1,0 +1,174 @@
+# Files and records
+
+When `diagnose` is clean, `mipwright run` writes the files:
+
+```console
+$ mipwright run run.yaml
+... atmos.tas.tavg-h2m-hxy-u.mon.glb
+... atmos.rsut.tavg-u-hxy-u.mon.glb
+ok   atmos.tas.tavg-h2m-hxy-u.mon.glb -> .../cmorized/MIP-DRS7/CMIP7/CMIP/AWI/AWI-ESM3-5-2-cc-LR/esm-hist/r1i1p1f1/glb/mon/tas/tavg-h2m-hxy-u/g271/v20261220/tas_tavg-h2m-hxy-u_mon_glb_g271_AWI-ESM3-5-2-cc-LR_esm-hist_r1i1p1f1_185001-185112.nc
+ok   atmos.rsut.tavg-u-hxy-u.mon.glb -> .../cmorized/MIP-DRS7/CMIP7/CMIP/AWI/AWI-ESM3-5-2-cc-LR/esm-hist/r1i1p1f1/glb/mon/rsut/tavg-u-hxy-u/g271/v20261220/rsut_tavg-u-hxy-u_mon_glb_g271_AWI-ESM3-5-2-cc-LR_esm-hist_r1i1p1f1_185001-185112.nc
+```
+
+The lines starting with `...` say which output it is working on. Then one line per output: `ok`
+and the file, or `FAIL`. One output failing doesn't stop the others; the failures are listed in
+full at the end.
+
+## Each file is checked twice
+
+Each output is checked in memory before it is written: every axis and every attribute the
+CMIP7 table and the axis kinds define. Then `run` writes the file under a temporary name, reads
+it back, and runs every check again on what is on disk, together with the CMIP7 vocabularies'
+check of the global attributes. Only then does the file get its name. A file that fails is
+removed, so a file with a CMIP7 name in the output tree has passed. If its [record](#the-run-record)
+can't be written, the file is removed too.
+
+If the run is killed while it writes, by a job's time limit for example, the temporary file can stay
+behind. Its name starts with a dot and ends in `.tmp`. Later runs ignore it, and you can delete it
+once no run is writing there.
+
+## Nothing is overwritten
+
+Run the same run file again and every output refuses:
+
+```text
+FAIL atmos.tas.tavg-h2m-hxy-u.mon.glb
+FAIL atmos.rsut.tavg-u-hxy-u.mon.glb
+
+atmos.tas.tavg-h2m-hxy-u.mon.glb:
+[edge] .../tas_tavg-h2m-hxy-u_mon_glb_g271_AWI-ESM3-5-2-cc-LR_esm-hist_r1i1p1f1_185001-185112.nc exists; refusing to overwrite it
+...
+```
+
+This also holds for two runs of the same output at the same time: the first to finish keeps its
+file, and the other fails with this message.
+
+`diagnose` warns about this before you run (`that file exists: run refuses to overwrite it`).
+To write again, remove the old file, or write a new version: the version directory
+(`v20261220`) is `output.version` in the run file, and defaults to the day of the run.
+
+## The run record
+
+Next to the outputs, in `<root>/records/<version>/`, each file gets a record with the same name
+and `.json` at the end. It says how the file was made, so that someone can check it later without
+running anything. Here is `tas`'s, from model files that didn't say how `2t` was sampled in
+time:
+
+```json
+{
+  "mipwright": "0.0.1",
+  "cmip": {
+    "tables": "DR-1.2.2.6-v1.0.1",
+    "vocabulary": "2.5.11",
+    "universe": "3.4.12",
+    "tested": true
+  },
+  "run_file": ".../run.yaml",
+  "model": "awiesm3-lr",
+  "output": ".../tas_tavg-h2m-hxy-u_mon_glb_g271_AWI-ESM3-5-2-cc-LR_esm-hist_r1i1p1f1_185001-185112.nc",
+  "branded": "atmos.tas.tavg-h2m-hxy-u.mon.glb",
+  "recipe": "`2t`",
+  "inputs": {
+    "2t": {
+      "stream": "oifs_1m (the output's frequency)",
+      "files": [
+        ".../outdata/oifs/atm_remapped_1m_2t_1850-1850.nc",
+        ".../outdata/oifs/atm_remapped_1m_2t_1851-1851.nc"
+      ],
+      "units": "K"
+    }
+  },
+  "derived_units": "K",
+  "output_units": "K",
+  "conversion": {"scale": 1.0, "offset": 0.0},
+  "time_method": {"2t": "mean (assumed)"},
+  "assumed_time_method": [
+    "2t: neither the file nor the model description says how it was sampled; read as 'mean'"
+  ],
+  "checks": {
+    "variable.attrs": "pass",
+    "variable.dimensions": "pass",
+    "region": "na",
+    "regular_xy.attrs": "pass",
+    "regular_xy.values": "pass",
+    "regular_xy.bounds": "pass",
+    "time.attrs": "pass",
+    "time.increasing": "pass",
+    "time.bounds": "pass",
+    "time.middle": "pass",
+    "time.frequency": "pass",
+    "scalar.value": "pass"
+  },
+  "written": "2026-12-21T23:03:17Z"
+}
+```
+
+What each part answers:
+
+| entry | answers |
+|---|---|
+| `cmip` | which CMOR tables, vocabulary and universe the file was written by, and whether that is the tested combination |
+| `recipe`, `inputs` | what was read: each input's stream and why, its files, and what the reader said about it (units and where they came from, time method, accumulation period, what a missing value means) |
+| `grid_path` | where the grid's files were, for a grid built from files of its own |
+| `derived_units`, `output_units`, `conversion` | what the recipe gave, what the table asks for, and the factor between them |
+| `time_method` | how each input was sampled, and who said so: `file`, `declared` (the model description) or `assumed` |
+| `time_mean` | for a recipe with `time_mean`: how many periods, from how many input steps, from when until when |
+| `checks` | every check on the written file: `pass`, or `na` where it doesn't apply (no region to cut for `glb`) |
+
+A run whose [run file](run-file.md#tables-and-vocabulary-versions) names other tables or another
+vocabulary than the tested ones is marked `tested: false`:
+
+```json
+  "cmip": {
+    "tables": "DR-1.2.2.5-v1.0.2",
+    "vocabulary": "2.5.11",
+    "universe": "3.4.12",
+    "tested": false
+  },
+```
+
+## Assumptions, in the open
+
+Where mipwright had to assume something, it goes on, and says so in its own entry. There are
+three kinds, and none of them is the goal.
+
+**`assumed_time_method`**: neither the file nor the model description says whether a field is
+a mean or a snapshot. mipwright reads it as a mean. If the model really wrote means, say so in
+the model description (`time_method: mean` on the stream) and the line goes away. If it wrote
+snapshots, a mean output can't be made from it, and the time stage will say so once the
+description is right.
+
+**`assumed_scale`**: a file says its units are `1`, which says the value has no dimension but
+not whether it is a fraction, a percentage or grams per kilogram. mipwright reads a plain
+fraction:
+
+```text
+a_ice: '1' names no scale; read as a plain fraction
+```
+
+If that is right, the model description declares `units: "1"`; if it is percent, `units: "%"`.
+
+These two are fixed in the model's description, not in recipes or the run file. They are facts
+about the model, and settling them once settles them for every output and every run.
+
+**`assumed_start`**: the first snapshot comes a whole time step after the start of the run.
+
+```text
+the run starts at 1850-01-01 00:00, its first snapshot is 3 h later; one at the start may be in an earlier file
+```
+
+At the very start of a simulation that is usually right: the model wrote nothing before its first
+step. In a later run it means a lost snapshot. A model that stamps at the end of each step writes
+midnight of January 1st into the file of the year before, so a run over that year cuts it and a
+run over this one never sees it. The reader has to find that file too
+([Finding a year's files](../plugin/reader.md#finding-a-years-files)), or both years go into one
+run. AWI-ESM3's reader does find it, so there this note means that the file isn't in the input
+directory.
+
+## What no file can tell
+
+Some mistakes pass every check, because they are in no file: a flux with the wrong sign, a
+field that is a sum where everyone thought it was a mean. The plugin's conformance kit lists the
+outputs where that can happen, for someone who knows the model to read once
+([Recipes and reviews](../plugin/recipes.md#what-the-files-cant-tell)). If you write recipes of
+your own, ask the plugin's author to run the sign review on them, or read it yourself.

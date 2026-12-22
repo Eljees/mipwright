@@ -1,0 +1,56 @@
+<svg class="mw" viewBox="0 0 960 262" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="i18-title i18-desc">
+<title id="i18-title">The quick start in five steps</title>
+<desc id="i18-desc">Five steps from left to right. 1  make data: make_sample.py, a year of made-up model output; gives outdata/ (3 model files). 2  ask: mipwright diagnose, every stage, on the real files; gives a report (nothing written). 3  write: mipwright run, computed, finished, checked twice; gives cmorized/ (2 files, 2 records). 4  look: look.py, names, coordinates, global means; gives a summary (do the numbers fit?). 5  check: compliance-checker, the official CMIP7 checker; gives the verdict (All tests passed!). Between steps 2 and 3 you break a recipe on purpose, see it refused, and put it back.</desc>
+<defs><marker id="i18-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<rect class="model" x="12" y="12" width="164" height="112" rx="8"/>
+<text class="h model-t" x="24" y="36">1  make data</text>
+<text class="code" x="24" y="60">make_sample.py</text>
+<text class="s" x="24" y="86">a year of made-up</text>
+<text class="s" x="24" y="104">model output</text>
+<path class="line" d="M94,126 V150" marker-end="url(#i18-arrow)"/>
+<rect class="paper" x="12" y="154" width="164" height="54" rx="8"/>
+<text class="h" x="24" y="176">outdata/</text>
+<text class="s" x="24" y="196">3 model files</text>
+<path class="line" d="M178,68 H199" marker-end="url(#i18-arrow)"/>
+<rect class="run" x="202" y="12" width="164" height="112" rx="8"/>
+<text class="h run-t" x="214" y="36">2  ask</text>
+<text class="code" x="214" y="60">mipwright diagnose</text>
+<text class="s" x="214" y="86">every stage, on the</text>
+<text class="s" x="214" y="104">real files</text>
+<path class="line" d="M284,126 V150" marker-end="url(#i18-arrow)"/>
+<rect class="paper" x="202" y="154" width="164" height="54" rx="8"/>
+<text class="h" x="214" y="176">a report</text>
+<text class="s" x="214" y="196">nothing written</text>
+<path class="line" d="M368,68 H389" marker-end="url(#i18-arrow)"/>
+<rect class="core" x="392" y="12" width="164" height="112" rx="8"/>
+<text class="h core-t" x="404" y="36">3  write</text>
+<text class="code" x="404" y="60">mipwright run</text>
+<text class="s" x="404" y="86">computed, finished,</text>
+<text class="s" x="404" y="104">checked twice</text>
+<path class="line" d="M474,126 V150" marker-end="url(#i18-arrow)"/>
+<rect class="paper" x="392" y="154" width="164" height="54" rx="8"/>
+<text class="h" x="404" y="176">cmorized/</text>
+<text class="s" x="404" y="196">2 files, 2 records</text>
+<path class="line" d="M558,68 H579" marker-end="url(#i18-arrow)"/>
+<rect class="spec" x="582" y="12" width="164" height="112" rx="8"/>
+<text class="h spec-t" x="594" y="36">4  look</text>
+<text class="code" x="594" y="60">look.py</text>
+<text class="s" x="594" y="86">names, coordinates,</text>
+<text class="s" x="594" y="104">global means</text>
+<path class="line" d="M664,126 V150" marker-end="url(#i18-arrow)"/>
+<rect class="paper" x="582" y="154" width="164" height="54" rx="8"/>
+<text class="h" x="594" y="176">a summary</text>
+<text class="s" x="594" y="196">do the numbers fit?</text>
+<path class="line" d="M748,68 H769" marker-end="url(#i18-arrow)"/>
+<rect class="ok" x="772" y="12" width="164" height="112" rx="8"/>
+<text class="h ok-t" x="784" y="36">5  check</text>
+<text class="code" x="784" y="60">compliance-checker</text>
+<text class="s" x="784" y="86">the official CMIP7</text>
+<text class="s" x="784" y="104">checker</text>
+<path class="line" d="M854,126 V150" marker-end="url(#i18-arrow)"/>
+<rect class="paper" x="772" y="154" width="164" height="54" rx="8"/>
+<text class="h" x="784" y="176">the verdict</text>
+<text class="s" x="784" y="196">All tests passed!</text>
+<path class="dash" d="M284,210 V236 H312"/>
+<text class="s" x="318" y="240">then break a recipe on purpose, see it refused, and put it back</text>
+</svg>

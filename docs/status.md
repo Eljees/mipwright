@@ -1,0 +1,70 @@
+---
+hide:
+  - toc
+---
+
+# Status
+
+mipwright is a working prototype. It isn't released, and names and file formats can still change.
+
+## What it has written
+
+113 outputs, from the real output of AWI-ESM3:
+
+| Outputs | Which |
+|---|---|
+| 15 atmosphere, daily or monthly | near-surface temperature with its daily extremes, temperature on pressure levels, reflected sunlight; near-surface wind speed, with its daily maximum, and humidity |
+| 68 atmosphere, every 1, 3 or 6 hours | temperature, wind, humidity, pressure, precipitation, clouds, radiation and heat fluxes at the surface; temperature, wind, humidity and height on pressure levels |
+| 22 ocean biogeochemistry | 10 monthly and 12 daily |
+| 6 ocean | cell area, volume, thickness and mass |
+| 2 sea ice | sea-ice fraction, daily and monthly |
+
+The official CMIP7 checker finds nothing in them, except two known findings on the outputs for
+a latitude band ([ADR 0021](adr/0021-regions.md)).
+
+## What it can describe
+
+The CMIP7 data request (v1.2.2.6) has 1969 outputs. For 892 of them, mipwright knows every axis
+and can write the file, if a model provides the input. For the others something is missing, and
+`diagnose` says what.
+
+<figure class="mw-figure">
+--8<-- "i17-coverage.svg"
+<figcaption>Every output of the data request, by the first thing that stands in the way. The
+numbers are counted by a test, not by hand.</figcaption>
+</figure>
+
+| Outputs | What is missing |
+|---|---|
+| 697 | **The table.** Only the tables for atmosphere, ocean, ocean biogeochemistry and sea ice come with mipwright. Land has 264 outputs, aerosol 197, land ice 151 and atmospheric chemistry 85. Some of these would also need a new axis. |
+| 196 | **Another axis or region.** Zonal means and ocean basins, single sites, lines across a strait, satellite-like cloud diagnostics, climatologies, hemisphere sums, Antarctica and Greenland. |
+| 173 | **Model levels.** The atmosphere's own hybrid levels need their coefficients in the file, and there is no axis kind for that yet. |
+| 11 | **A file name for the frequency.** Ocean outputs every ten years. The axes are known, but mipwright doesn't yet name such files; `diagnose` says so in its finish stage. |
+
+"Can describe" isn't "has written". Most of the 892 have never been tried with a real model.
+
+## What it refuses on purpose
+
+- **A mean from snapshots.** It can't be right ([ADR 0022](adr/0022-no-means-from-point-samples.md)).
+- **Interpolation.** Pressure levels are picked from the data, and must be there.
+- **A grid without a CMIP7 label.** Register the grid first.
+- **Cell corners, layer bounds or time intervals that nobody provides.**
+- **Overwriting a file.**
+
+## What it can't do yet, though the output is described
+
+- **Monthly extremes from daily data.** No operation takes a maximum or minimum over time, so a
+  monthly maximum needs a monthly stream from the model.
+- **Snapshots picked from more frequent ones.** A 6-hourly snapshot can't be taken from an hourly
+  stream; it needs a 6-hourly one.
+- **Leaving out exactly what is below the ground, in a mean.** On pressure levels, CMIP7 asks for
+  values where there is air. AWI-ESM3's files also have extrapolated values below the surface.
+  `above_surface` takes them out of snapshots exactly. For the monthly `ta` it is approximate: a
+  mean over steps above and below the ground can't be separated again
+  ([ADR 0025](adr/0025-below-the-ground.md)).
+- **Curvilinear grids**, with latitude and longitude in two dimensions. There are kinds for regular
+  grids and for lists of cells.
+
+## Next
+
+- A template for a model plugin.
