@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Axis kinds and finishing
 
 After the recipe, the science is done, but the result is far from a CMIP7 file. It needs CMIP's

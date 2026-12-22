@@ -4,8 +4,11 @@ CMORization where a model plugs in as data and every output is checked against w
 
 Status: a working prototype, not released. `mipwright run` writes CMIP7 files that the official
 CMIP7 checker passes without findings, for its example model AWI-ESM3 (OpenIFS through XIOS,
-FESOM2/REcoM). See [docs/design.md](docs/design.md) for how it fits together and
-[docs/adr/](docs/adr/) for why.
+FESOM2/REcoM).
+
+**[Read the documentation](https://siligam.github.io/mipwright/)** on its own site. The pages in
+`docs/` are its source, and GitHub doesn't show their diagrams. The [design] says how mipwright
+fits together, and the [decisions] say why.
 
 ## The idea
 
@@ -23,8 +26,7 @@ Renaming, bounds, attributes and encodings follow from the spec, so nobody write
 
 ## Using it
 
-To try it without a model, follow the [quick start](docs/quickstart.md): it makes up a year of model
-output and turns it into two CMIP7 files.
+To try it without a model, follow the [quick start]: it makes up a year of model output and turns it into two CMIP7 files.
 
 A run file (YAML) says what changes with every run: the model, the recipes, who made the data,
 where the files are and where the output goes. The example has one:
@@ -46,7 +48,7 @@ that span (a file holding several years) is cut: only the run's time steps are w
 
 A model is a Python package that registers a model description (YAML), a reader and, if needed,
 a grid provider through entry points; the example shows how, and
-[docs/plugin/](docs/plugin/index.md) walks through writing one. The conformance
+[Adding your model] walks through writing one. The conformance
 kit (`mipwright.conformance`) checks a plugin on its own files. `mipwright plugins` lists what is
 installed.
 
@@ -59,3 +61,8 @@ uv run pytest
 uv run pre-commit install    # once per clone: ruff and ty before every commit
 uv run mipwright plugins
 ```
+
+[design]: https://siligam.github.io/mipwright/design/
+[decisions]: https://siligam.github.io/mipwright/development/decisions/
+[quick start]: https://siligam.github.io/mipwright/quickstart/
+[Adding your model]: https://siligam.github.io/mipwright/plugin/

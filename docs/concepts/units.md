@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Units
 
 A wrong factor is the hardest mistake to see in a CMIP file. The field looks right, only

@@ -1,9 +1,3 @@
----
-title: mipwright
-hide:
-  - toc
----
-
 # mipwright
 
 **CMORization where a model plugs in as data, and every output is checked against what CMIP asks

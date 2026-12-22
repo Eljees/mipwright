@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Status
 
 mipwright is a working prototype. It isn't released, and names and file formats can still change.

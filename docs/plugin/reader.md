@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # 3. The reader
 
 The reader is the only place where model code lives. It opens the model's files and returns

@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Time methods
 
 Two monthly files can look exactly alike: the same name, the same units, 12 time steps a year.

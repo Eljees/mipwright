@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Why mipwright
 
 ## The job

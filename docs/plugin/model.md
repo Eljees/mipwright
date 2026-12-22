@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # 2. Describing the model
 
 `model.yaml` says what the model writes. It holds facts, not code, and each fact is written

@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # What the tests protect
 
 mipwright makes a few promises: a new model needs no change to the core, a recipe can't go wrong

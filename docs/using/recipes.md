@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Writing recipes
 
 A recipe says how one CMIP7 output is made from the model's variables. It is one line in

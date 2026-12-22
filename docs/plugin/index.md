@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Adding your model
 
 mipwright has no model in it. Everything it knows about a model comes from a **plugin**: a small

@@ -3,6 +3,9 @@
 [project]
 site_name = "mipwright"
 site_description = "CMORization where a model plugs in as data and every output is checked"
+site_url = "https://siligam.github.io/mipwright/"
+repo_url = "https://github.com/siligam/mipwright"
+repo_name = "siligam/mipwright"
 docs_dir = "docs"
 site_dir = "site"
 extra_css = ["stylesheets/extra.css"]
@@ -104,6 +107,5 @@ pymdownx.inlinehilite = {}
 pymdownx.superfences = {}
 pymdownx.tabbed.alternate_style = true
 # Diagrams are SVG files in docs/assets/, included inline so they follow the light/dark scheme.
-# The quick start shows its example's own recipes file, from examples/.
-pymdownx.snippets.base_path = ["docs/assets", "."]
+pymdownx.snippets.base_path = ["docs/assets"]
 pymdownx.snippets.check_paths = true

@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Quick start
 
 You don't need a model, or its data, to try mipwright. A small script makes up a year of model
@@ -61,7 +56,9 @@ Two small files are ready next to the script. `recipes.yaml` says how each CMIP7
 from the model's variables:
 
 ```yaml
---8<-- "examples/quickstart/recipes.yaml"
+# CMIP7 output: how it is made from the model's variables
+atmos.tas.tavg-h2m-hxy-u.mon.glb: "`2t`"
+atmos.rsut.tavg-u-hxy-u.mon.glb: deaccumulate(tisr - tsr)
 ```
 
 CMIP's `tas` is simply the model's `2t`. `rsut`, the sunlight sent back to space, is what came in

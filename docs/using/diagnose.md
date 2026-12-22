@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Reading a diagnose report
 
 `mipwright diagnose` is the question you ask before every run: *what would happen?* It runs the

@@ -81,6 +81,7 @@ def test_the_quick_start(sample, account, monkeypatch, capsys):
     assert_shown("mipwright diagnose run.yaml", capsys.readouterr().out)
 
     recipes = Path("recipes.yaml").read_text()
+    assert f"```yaml\n{recipes}```" in PAGE
     broken = recipes.replace("deaccumulate(tisr - tsr)", "tisr - tsr")
     assert f"```yaml\n{broken.splitlines()[-1]}\n```" in PAGE
     Path("recipes.yaml").write_text(broken)

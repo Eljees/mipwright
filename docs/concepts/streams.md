@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Streams and variables
 
 Ask a scientist what `NPPn` is, and the answer is net primary production by small

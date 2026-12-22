@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # The journey of one output
 
 This page follows one output from the model's files to a checked CMIP7 file, stage by stage:

@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Reference
 
 The other sections explain. These pages list: every command, every key, every operation, with

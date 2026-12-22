@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # Layers
 
 Change the model, and the science stays the same. Change the CMIP tables, and the model stays

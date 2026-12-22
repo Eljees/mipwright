@@ -1,8 +1,3 @@
----
-hide:
-  - toc
----
-
 # The canonical form
 
 Every model has its own habits. Time is `time_counter` in one and `time` in another. Cells are
