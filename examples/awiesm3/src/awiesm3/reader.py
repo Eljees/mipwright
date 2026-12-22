@@ -35,11 +35,19 @@ What XIOS writes and what this reader does with it:
 Files are opened lazily and each variable becomes a dask array with one time step per chunk
 (one chunk if it has no time), so joining years reads no data: the writer reads it chunk by
 chunk. Only coordinates (centres, corners, levels, times) are read, for the checks.
+
+Hourly files hold each time step apart, its time stamp too: 8760 small pieces a year, and on Lustre
+each one is waited for. Such a file is read once from front to back when it is opened, and what it
+holds is thrown away: the pieces then come from the system's file cache. On Levante that takes about
+a second when the file system is quiet. Side by side on one node, an hourly year took 72 s with it
+and 231 to 253 s without (2026-12-23).
 """
 
+import math
 from collections.abc import Sequence
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import xarray as xr
 
@@ -251,9 +259,37 @@ def with_cells(ds: xr.Dataset, geometry: xr.Dataset) -> xr.Dataset:
     return out.assign_coords({n: geometry[n].variable for n in names})
 
 
+MANY_STEPS = 1000  # a year of 6-hourly data has 1460; a year of days is read as it is
+SMALL_PIECE = 4 * 1024 * 1024  # bytes; larger ones are read fast enough one by one
+READ_AT_ONCE = 16 * 1024 * 1024
+
+
+def in_small_pieces(path: Path) -> bool:
+    """Whether a variable of the file is in many small chunks of one time step each. Only the
+    header is read: xarray reads the whole time axis when it opens a file, piece by piece."""
+    with netCDF4.Dataset(path) as file:
+        for variable in file.variables.values():
+            chunk = variable.chunking()
+            if not isinstance(chunk, list) or chunk[:1] != [1] or variable.shape[0] < MANY_STEPS:
+                continue
+            if math.prod(chunk) * np.dtype(variable.dtype).itemsize < SMALL_PIECE:
+                return True
+    return False
+
+
+def read_ahead(path: Path) -> None:
+    """Read the file once in order, so that the system has it in its cache."""
+    buffer = bytearray(READ_AT_ONCE)
+    with path.open("rb", buffering=0) as file:
+        while file.readinto(buffer):
+            pass
+
+
 def opened(path: Path) -> xr.Dataset:
     """The file's dataset, lazy; a file that can't be read is named."""
     try:
+        if in_small_pieces(path):
+            read_ahead(path)
         return xr.open_dataset(path, decode_timedelta=False)
     except (OSError, ValueError) as err:  # xarray says ValueError when no backend knows the file
         raise MipwrightError("model", f"can't read {path}: {err}") from err

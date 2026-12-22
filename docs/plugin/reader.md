@@ -43,6 +43,10 @@ The rows that aren't plain renames are the interesting ones:
 
 - **Lazy.** Open the files with xarray and keep the data as dask arrays. `read` must not
   compute. AWI-ESM3's reader makes one chunk per time step, so joining years reads no data.
+- **Many small pieces are slow on a parallel file system.** A file with a chunk per hour is read in
+  8760 pieces a year. AWI-ESM3's reader (`read_ahead`) first reads such a file once from front to
+  back, so that the pieces come from the system's cache: more than twice as fast on Levante. Look at
+  `chunksizes` in the variable's encoding.
 - **Never change the opened dataset.** Copy before you set attributes or encodings.
 - **Drop the model's attributes and on-disk encodings.** Keep only the time calendar.
   mipwright writes the attributes CMIP wants, from the CMIP7 tables.

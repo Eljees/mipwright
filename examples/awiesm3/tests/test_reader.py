@@ -8,6 +8,7 @@ import awiesm3
 import numpy as np
 import pytest
 import xarray as xr
+from awiesm3 import reader as reader_module
 from awiesm3.fesom_mesh import FESOM_MESH
 from awiesm3.reader import READER, to_canonical
 from xios_files import (
@@ -16,6 +17,7 @@ from xios_files import (
     mesh_diag,
     native,
     resolved,
+    subdaily,
     variable,
     write,
     write_fesom,
@@ -137,6 +139,36 @@ def test_native_years_join_with_one_set_of_corners(tmp_path):
     assert data.sizes["time"] == 365 * 2
     assert data["lat_vertices"].dims == ("cell", "vertex")
     assert canonical.problems(data) == []
+
+
+def test_only_a_file_in_many_small_pieces_is_read_ahead(tmp_path, monkeypatch):
+    ahead = []
+    monkeypatch.setattr(reader_module, "read_ahead", ahead.append)
+    monkeypatch.setattr(reader_module, "MANY_STEPS", 700)
+    v = variable("2t@oifs_1h")
+    ds = native("2t", "K", **subdaily("oifs_1h"))  # 744 hours
+    paths = []
+    for steps, chunk in ((744, 1), (400, 1), (744, 24)):
+        path = tmp_path / f"{steps}-{chunk}" / v.files.format(year=1850)
+        path.parent.mkdir(parents=True)
+        sizes = {"2t": {"chunksizes": (chunk, ds.sizes["cell"])}}
+        ds.isel(time_counter=slice(steps)).to_netcdf(path, engine="netcdf4", encoding=sizes)
+        assert READER.read([path], [v], None).sizes["time"] == steps
+        paths.append(path)
+    assert ahead == paths[:1]
+
+
+def test_a_file_is_read_ahead_before_its_time_axis_is(tmp_path, monkeypatch):
+    path = write_native(tmp_path, "2t@oifs_1h", **subdaily("oifs_1h"))
+    done = []
+    monkeypatch.setattr(reader_module, "in_small_pieces", lambda p: True)
+    monkeypatch.setattr(reader_module, "read_ahead", lambda p: done.append("ahead"))
+    really = xr.open_dataset
+    monkeypatch.setattr(
+        reader_module.xr, "open_dataset", lambda *a, **k: done.append("open") or really(*a, **k)
+    )
+    reader_module.opened(path)
+    assert done == ["ahead", "open"]
 
 
 def test_years_join_without_reading_the_data(tmp_path):
