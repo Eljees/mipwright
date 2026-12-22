@@ -76,7 +76,8 @@ the mean already contains extrapolated values ([ADR 0025](../adr/0025-below-the-
 **`wind_speed(u, v)`**, **`relative_humidity(temperature, dewpoint)`** and
 **`specific_humidity(dewpoint, pressure)`** work out what a model doesn't write. For a mean, put
 them inside: `time_mean(wind_speed(u, v))` is the mean of the speeds, while the speed of the mean
-wind is too low wherever the wind turns. Relative humidity is over ice below 0 °C, as CMIP asks,
+wind is too low wherever the wind turns. mipwright [warns about the other
+order](#average-last). Relative humidity is over ice below 0 °C, as CMIP asks,
 and can be above 100 % there. Both humidities take a dew point over water at every temperature,
 which is the usual convention, but check it for your model
 ([ADR 0026](../adr/0026-wind-speed-and-humidity.md)).
@@ -177,6 +178,32 @@ ocnBgchem.intpp.tavg-u-hxy-sea.mon.glb: time_mean(`NPPn@fesom_day` + `NPPd@fesom
     note: NPPd@fesom_day: stream fesom_day (named in the recipe)
     note: NPPn@fesom_day: stream fesom_day (named in the recipe)
 ```
+
+### Average last
+
+`wind_speed` and the two humidities are not linear: on means they don't give the mean of what they
+give on each step. Take a wind of 5 m/s that turns round every day. The mean of its speed is 5 m/s,
+and the speed of its monthly mean is close to zero. So `time_mean` goes around the operation, not
+inside it:
+
+| recipe for a monthly `sfcWind` | |
+|---|---|
+| ``time_mean(wind_speed(`10u@oifs_1h`, `10v@oifs_1h`))`` | right |
+| ``wind_speed(time_mean(`10u@oifs_1h`), time_mean(`10v@oifs_1h`))`` | warns: averaged too early |
+| `wind_speed(u, v)`, from files of monthly means | warns: averaged before mipwright saw it |
+
+The output is still written, since monthly means may be all your model has. The time stage of
+`diagnose` says what is wrong, and so do `run` and the [run record](records.md#averages-in-the-wrong-order):
+
+```text
+  time     ok
+    ...
+    note: warning: wind_speed: in the files, each value of u, v is a time mean over 28 to 31 days; wind_speed is not linear, so the result is not the time mean of wind_speed; if the model has means over an hour or less, average last: time_mean(wind_speed(...))
+```
+
+Means over an hour or less count as single model steps and don't warn, and neither do snapshots. If
+your model's step is much shorter than an hour, keep in mind that its hourly means are averages too
+([ADR 0030](../adr/0030-averages-before-a-non-linear-operation.md)).
 
 ## What a recipe can't fix
 

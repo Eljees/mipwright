@@ -127,6 +127,7 @@ What each part answers:
 | `derived_units`, `output_units`, `conversion` | what the recipe gave, what the table asks for, and the factor between them |
 | `time_method` | how each input was sampled, and who said so: `file`, `declared` (the model description) or `assumed` |
 | `time_mean` | for a recipe with `time_mean`: how many periods, from how many input steps, from when until when |
+| `averaging_order` | only when there is something to say: an operation that is not linear got averages ([below](#averages-in-the-wrong-order)) |
 | `checks` | every check on the written file: `pass`, or `na` where it doesn't apply (no region to cut for `glb`) |
 
 A run whose [run file](run-file.md#tables-and-vocabulary-versions) names other tables or another
@@ -178,6 +179,20 @@ run over this one never sees it. The reader has to find that file too
 ([Finding a year's files](../plugin/reader.md#finding-a-years-files)), or both years go into one
 run. AWI-ESM3's reader does find it, so there this note means that the file isn't in the input
 directory.
+
+## Averages in the wrong order
+
+**`averaging_order`** is a warning, not an assumption. The recipe uses an operation that is not
+linear, such as `wind_speed`, on values that are averages already, so the file holds the speed of the
+mean wind and not the mean speed:
+
+```text
+wind_speed: the recipe averages u, v before wind_speed, which is not linear, so the result is not the mean of wind_speed; average last: time_mean(wind_speed(...))
+```
+
+`run` also shows it after the list of outputs. If the recipe averages too early, change the recipe
+([Average last](recipes.md#average-last)). If the model wrote nothing finer than monthly means, decide
+whether the approximate output is worth publishing.
 
 ## What no file can tell
 

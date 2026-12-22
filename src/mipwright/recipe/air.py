@@ -8,7 +8,8 @@ worked out from its wind components, temperature, dew point and pressure.
 - ``specific_humidity(dewpoint, pressure)``: from the same dew point over water.
 
 None of them is linear, so a mean is ``time_mean(wind_speed(u, v))``: the mean of the speeds, not
-the speed of the mean wind.
+the speed of the mean wind. They are marked so (``linear=False``), and a run warns about the other
+order (ADR 0030).
 
 Saturation vapour pressure is ``611.21 Pa * exp(a (T - 273.16) / (T - b))``, over water after
 Buck (1981), over ice after Alduchov and Eskridge (1996), with the constants of ECMWF's IFS
@@ -110,17 +111,23 @@ def _specific_humidity_units(dewpoint: Unit, pressure: Unit) -> Unit:
 
 
 WIND_SPEED = Operation(
-    "wind_speed", wind_speed, _wind_speed_units, "wind speed from its two components"
+    "wind_speed",
+    wind_speed,
+    _wind_speed_units,
+    "wind speed from its two components",
+    linear=False,
 )
 RELATIVE_HUMIDITY = Operation(
     "relative_humidity",
     relative_humidity,
     _relative_humidity_units,
     "relative humidity from temperature and dew point, over ice below 0 degC",
+    linear=False,
 )
 SPECIFIC_HUMIDITY = Operation(
     "specific_humidity",
     specific_humidity,
     _specific_humidity_units,
     "specific humidity from dew point and pressure",
+    linear=False,
 )

@@ -76,6 +76,7 @@ can still pass. Things worth a look in every new setup:
 | read | `time: 24 steps, ... with bounds` | the time span; with or without bounds |
 | years | `cut to the run: 21 of 24 time steps` | data left out on purpose |
 | time | `2t: mean (file)` | where the time method came from: `file`, `declared` or `assumed` |
+| time | `warning: wind_speed: the recipe averages u, v before wind_speed, ...` | an average taken [too early](recipes.md#average-last): the output is written, but its values are off |
 | units | `converted by scale 0.001, offset 0.0` | a conversion you can check by hand |
 | finish | `would write .../tas_..._185001-185112.nc` | the path, and whether that file exists already |
 

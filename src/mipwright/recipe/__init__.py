@@ -26,7 +26,7 @@ import ast
 import difflib
 import inspect
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,13 +53,18 @@ class Operation:
 
     An operation that ``resamples_time`` (``time_mean``) makes a new time axis: evaluate works
     out its periods from the input's time bounds and the output's frequency first, passes them
-    as the last positional argument, and gives the result the periods' time bounds (ADR 0017)."""
+    as the last positional argument, and gives the result the periods' time bounds (ADR 0017).
+
+    An operation that is not ``linear`` (``wind_speed``) gives something else on means than the
+    mean of what it gives on single steps, so averaging comes last. A run warns where a recipe or
+    its inputs do it the other way round (``non_linear_uses``, ADR 0030)."""
 
     name: str
     function: OperationFunction
     units: UnitsFunction
     description: str
     resamples_time: bool = False
+    linear: bool = True
 
 
 @dataclass(frozen=True)
@@ -229,6 +234,51 @@ def _one_time_axis(
             for name in sorted(set(outside))
         ]
     return problems
+
+
+@dataclass(frozen=True)
+class NonLinearUse:
+    """One call of an operation that is not linear: every input under it, and those that a
+    ``time_mean`` inside it averages first. Both sorted."""
+
+    operation: str
+    inputs: tuple[str, ...]
+    averaged: tuple[str, ...]
+
+
+def non_linear_uses(recipe: Recipe, operations: Mapping[str, Any]) -> tuple[NonLinearUse, ...]:
+    """Every call in ``recipe`` of an operation that is not linear, outermost first (ADR 0030).
+
+    >>> from mipwright.recipe.operations import BUILTIN
+    >>> for text in ("time_mean(wind_speed(u, v))", "wind_speed(time_mean(u), time_mean(v))"):
+    ...     print(non_linear_uses(parse(text, {"u", "v"}, BUILTIN), BUILTIN))
+    (NonLinearUse(operation='wind_speed', inputs=('u', 'v'), averaged=()),)
+    (NonLinearUse(operation='wind_speed', inputs=('u', 'v'), averaged=('u', 'v')),)
+    """
+
+    def called(node: ast.AST) -> str:
+        return (
+            node.func.id if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) else ""
+        )
+
+    def inputs(nodes: Iterable[ast.AST]) -> set[str]:
+        """The inputs under ``nodes``; the names of operations are not inputs."""
+        names = {n.id for node in nodes for n in ast.walk(node) if isinstance(n, ast.Name)}
+        return {recipe.names.get(n, n) for n in names} & set(recipe.inputs)
+
+    def averages(node: ast.AST) -> bool:
+        return getattr(operations.get(called(node)), "resamples_time", False)
+
+    uses = []
+    for node in ast.walk(recipe.tree):
+        if isinstance(node, ast.Call) and not getattr(operations.get(called(node)), "linear", True):
+            means = [n for arg in node.args for n in ast.walk(arg) if averages(n)]
+            uses.append(
+                NonLinearUse(
+                    called(node), tuple(sorted(inputs(node.args))), tuple(sorted(inputs(means)))
+                )
+            )
+    return tuple(dict.fromkeys(uses))
 
 
 def _source(node: ast.expr, names: Mapping[str, str]) -> str:

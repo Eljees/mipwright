@@ -138,6 +138,7 @@ The speed of the wind from its two components.
 | `u`, `v` | the components, at the same cells and times |
 | units of the result | those of `u` |
 | refuses | an input that isn't a speed |
+| warns | when the inputs are averages: [not linear](#operations-that-are-not-linear) |
 
 ### `relative_humidity(temperature, dewpoint)`
 
@@ -149,6 +150,7 @@ Relative humidity: over water where the temperature is 0 °C or more, over ice b
 | `dewpoint` | the dew point at the same cells and times, over water at every temperature |
 | units of the result | `1`, a fraction; finishing makes it percent |
 | refuses | an input that isn't a temperature |
+| warns | when the inputs are averages: [not linear](#operations-that-are-not-linear) |
 
 Not cut at 100 %: below 0 °C it can be more. The two inputs have the same units, so swapping them
 is not noticed.
@@ -163,5 +165,17 @@ The mass of water vapour in a mass of moist air.
 | `pressure` | the pressure at the same cells and times |
 | units of the result | `1`, a fraction |
 | refuses | a first input that isn't a temperature, a second that isn't a pressure |
+| warns | when the inputs are averages: [not linear](#operations-that-are-not-linear) |
 
 The formulas are in [ADR 0026](../adr/0026-wind-speed-and-humidity.md).
+
+## Operations that are not linear
+
+`wind_speed`, `relative_humidity` and `specific_humidity`, and those of a plugin that say so. The
+average comes last: `time_mean(wind_speed(u, v))`. The time stage warns, and the output is still
+written, when one of them has
+
+- a `time_mean` inside one of its arguments, at any depth
+- an input whose values are a mean, maximum, minimum or sum over more than an hour, by its time bounds
+
+Explained in [Average last](../using/recipes.md#average-last).

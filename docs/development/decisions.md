@@ -43,6 +43,7 @@ accepted, so an early one may describe something a later one extends.
 | [15](../adr/0015-time-methods.md) | How an input was sampled is checked against the output |
 | [17](../adr/0017-time-mean-in-recipes.md) | Averaging over time is written in the recipe |
 | [22](../adr/0022-no-means-from-point-samples.md) | Snapshots never become a mean |
+| [30](../adr/0030-averages-before-a-non-linear-operation.md) | A warning when averages reach an operation that is not linear |
 
 ## Outputs
 

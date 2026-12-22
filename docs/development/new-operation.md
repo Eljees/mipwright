@@ -51,6 +51,15 @@ def _surface_layer_units(x: Unit) -> Unit:
 For `deaccumulate` it is `x / parse("s", layer="recipe")`. If the operation has keywords, both
 functions get them.
 
+## Is it linear?
+
+Would the operation on monthly means give the monthly mean of its results? For a sum, a scale or
+picking a layer it does. For a square root, an exponential or a product of two inputs it doesn't:
+then set `linear=False`, and a run warns when the inputs were averaged first
+([ADR 0030](../adr/0030-averages-before-a-non-linear-operation.md)). `wind_speed` in
+`recipe/air.py` does. Without it the operation is taken for linear and nobody is warned.
+`surface_layer` picks a layer, so it leaves the default.
+
 ## Register it
 
 ```python

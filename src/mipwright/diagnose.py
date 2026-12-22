@@ -366,7 +366,7 @@ def _time_notes(timing: Timing) -> list[str]:
             f"time_mean: {mean['periods']} {mean['to']} periods from {mean['input_steps']} "
             f"input steps, {mean['from']} until {mean['until']}"
         )
-    return notes
+    return notes + [f"warning: {w}" for w in timing.warnings]
 
 
 def _output_notes(runfile: RunFile, need: Needs, spec: Any, ds: xr.Dataset) -> list[str]:

@@ -16,8 +16,11 @@ from awiesm3.reader import READER
 from test_run import runfile
 from xios_files import SUBDAILY_UNITS, subdaily, write_native
 
+from mipwright.cli import main
+from mipwright.diagnose import diagnose
 from mipwright.errors import MipwrightError
-from mipwright.run import RunFile, run
+from mipwright.recipe import non_linear_uses, parse
+from mipwright.run import Plugins, RunFile, run
 
 MODEL = awiesm3.model()
 SUBDAILY = [k for k in awiesm3.recipes() if k.split(".")[3] in ("1hr", "3hr", "6hr")]
@@ -26,6 +29,7 @@ FROM_HOURS = sorted(set(FROM_HOURS))
 JANUARY = {"directory": "outdata", "years": [1850, 1850], "months": [1, 1]}
 
 SNAPSHOTS = "atmos.tas.tpt-h2m-hxy-u.3hr.glb"
+WIND_MONTH = "atmos.sfcWind.tavg-h10m-hxy-u.mon.glb"
 SEA_LEVEL = 101325.0  # Pa
 
 
@@ -47,6 +51,7 @@ def small(tmp_path_factory) -> dict[str, Path]:
             write_native(base / "outdata", name, SUBDAILY_UNITS[v.in_file], value=value, **options)
     outcomes = run(RunFile.load(runfile(base, input=JANUARY, select=FROM_HOURS)))
     assert {o.branded: o.error for o in outcomes} == dict.fromkeys(FROM_HOURS)
+    assert not any(o.warnings for o in outcomes)
     return {o.branded: o.path for o in outcomes if o.path is not None}
 
 
@@ -66,6 +71,41 @@ def test_every_pressure_level_output_leaves_out_what_is_below_the_ground():
     recipes = {k: r for k, r in awiesm3.recipes().items() if k in SUBDAILY and "-air." in k}
     assert len(recipes) == 13
     assert all(r.startswith("above_surface(") for r in recipes.values())
+
+
+def test_every_recipe_that_is_not_linear_runs_here_and_so_without_a_warning():
+    """``small`` sees no warning about the order of averaging; no other recipe can give one."""
+    operations = Plugins.installed().operations
+    used = {
+        branded
+        for branded, text in awiesm3.recipes().items()
+        if non_linear_uses(parse(text, MODEL.inputs(), operations), operations)
+    }
+    assert len(used) == 18 and used <= set(FROM_HOURS)
+
+
+# Averages before an operation that is not linear
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_averaging_too_early_is_said_and_the_output_written(tmp_path, capsys, inside):
+    names = ("10u@oifs_1h", "10v@oifs_1h")
+    for name in names:
+        write_native(tmp_path / "outdata", name, "m s-1", value=5.0, **subdaily("oifs_1h"))
+    path = runfile(tmp_path, input=JANUARY, select=[WIND_MONTH])
+    u, v = (f"`{n}`" for n in names)
+    early, right = f"wind_speed(time_mean({u}), time_mean({v}))", f"time_mean(wind_speed({u}, {v}))"
+    recipe = json.dumps({WIND_MONTH: early if inside else right})
+    (tmp_path / "recipes.yaml").write_text(recipe)
+    said = "warning: wind_speed: the recipe averages 10u@oifs_1h, 10v@oifs_1h before wind_speed"
+
+    stage = diagnose(RunFile.load(path))[WIND_MONTH]["time"]
+    assert stage.status == "ok" and any(n.startswith(said) for n in stage.notes) == inside
+    assert main(["run", str(path)]) == 0
+    assert (said in capsys.readouterr().out) == inside
+    (record,) = (tmp_path / "cmorized" / "records").rglob("*.json")
+    assert ("averaging_order" in json.loads(record.read_text())) == inside
+    assert len(list((tmp_path / "cmorized").rglob("*.nc"))) == 1
 
 
 # The snapshot at New Year

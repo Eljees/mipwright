@@ -65,7 +65,7 @@ from mipwright.model import (
     Reader,
     file_finder,
 )
-from mipwright.recipe import Operation, Recipe, parse
+from mipwright.recipe import Operation, Recipe, non_linear_uses, parse
 from mipwright.recipe.evaluate import derive_units, evaluate, time_periods
 from mipwright.recipe.timemean import Periods
 from mipwright.spec import VariableSpec, tables, vocab
@@ -286,11 +286,13 @@ class Plugins:
 
 @dataclass(frozen=True)
 class Outcome:
-    """One output: its file and record, or the error that stopped it."""
+    """One output: its file and record, or the error that stopped it. ``warnings`` say what may be
+    wrong with a file that was written (``averaging_order``)."""
 
     branded: str
     path: Path | None = None
     error: MipwrightError | None = None
+    warnings: tuple[str, ...] = ()
 
 
 def model_description(found: object, name: str) -> ModelDescription:
@@ -350,7 +352,7 @@ def run(
     for branded in runfile.select:
         progress(branded)
         try:
-            outcomes.append(Outcome(branded, path=_one(runfile, model, found, branded)))
+            outcomes.append(_one(runfile, model, found, branded))
         except Exception as err:  # a damaged file or a plugin's bug stops one output, not all
             outcomes.append(Outcome(branded, error=reported(err)))
     return outcomes
@@ -711,11 +713,12 @@ def _day(t: Clock) -> str:
 @dataclass(frozen=True)
 class Timing:
     """What the time stage found: each input's time method and, for a recipe with
-    ``time_mean``, the output periods (None otherwise)."""
+    ``time_mean``, the output periods (None otherwise). ``warnings`` don't stop the output."""
 
     methods: dict[str, timemethod.Method]
     periods: Periods | None
     steps: dict[str, str] = field(default_factory=dict)
+    warnings: tuple[str, ...] = ()
 
 
 def check_time(found: Plugins, need: Needs, data: xr.Dataset, spec: VariableSpec) -> Timing:
@@ -725,7 +728,8 @@ def check_time(found: Plugins, need: Needs, data: xr.Dataset, spec: VariableSpec
     with ``time_mean`` gets its periods from the time bounds here, so a gap or a partial month
     is refused before any value is computed (ADR 0017). First, each input's time steps are as
     long as its stream's frequency says (ADR 0020), and at the output's frequency, unless the
-    recipe averages them, which only an output that is a mean allows (``check_frequency``)."""
+    recipe averages them, which only an output that is a mean allows (``check_frequency``). Last,
+    a warning where an operation that is not linear gets averages (``averaging_order``)."""
     steps = check_steps(need, data)
     check_frequency(found, need, data, spec)
     methods = {
@@ -742,7 +746,62 @@ def check_time(found: Plugins, need: Needs, data: xr.Dataset, spec: VariableSpec
         )
     timemethod.fits(need.branded, methods, spec.cell_methods)
     periods = time_periods(need.recipe, data, found.operations, spec.frequency)
-    return Timing(methods, periods, steps)
+    return Timing(methods, periods, steps, averaging_order(found, need, data, methods))
+
+
+LONGEST_SINGLE_STEP = 3600.0
+"""Seconds. A mean over at most this long is taken for a single model step, which is as good as an
+instantaneous value. Files don't say how long a model's step is: where it is shorter, an hourly mean
+is an average of several steps, and passes without a warning (ADR 0030)."""
+
+
+def averaging_order(
+    found: Plugins, need: Needs, data: xr.Dataset, methods: Mapping[str, timemethod.Method]
+) -> tuple[str, ...]:
+    """Warnings where an operation that is not linear works on averages: the speed of the mean wind
+    is not the mean speed (ADR 0030). Either the recipe averages inside the operation, or the
+    model wrote the input as a mean, maximum, minimum or sum over more than a single step. Not
+    refused: monthly means may be all there is."""
+    longest = _longest_steps(data)
+    warnings = []
+    for use in non_linear_uses(need.recipe, found.operations):
+        op = use.operation
+        last = f"average last: time_mean({op}(...))"
+        if use.averaged:
+            warnings.append(
+                f"{op}: the recipe averages {', '.join(use.averaged)} before {op}, which is not "
+                f"linear, so the result is not the mean of {op}; {last}"
+            )
+        if longest is None:
+            continue
+        for method in sorted({m.method for m in methods.values()} - {"point"}):
+            names = [n for n in use.inputs if n in methods and methods[n].method == method]
+            if not names:
+                continue
+            instead = f"; if the model has means over an hour or less, {last}"
+            warnings.append(
+                f"{op}: in the files, each value of {', '.join(names)} is a time {method} over "
+                f"{longest}; {op} is not linear, so the result is not the time {method} of {op}"
+                + (instead if method == "mean" else "")
+            )
+    return tuple(warnings)
+
+
+def _longest_steps(data: xr.Dataset) -> str | None:
+    """How long the time steps are, by their bounds, when one is longer than a single model step
+    (``LONGEST_SINGLE_STEP``); else None. Data without time bounds is instantaneous, or refused
+    later."""
+    if canonical.TIME_BOUNDS not in data or not data.sizes[canonical.TIME]:
+        return None
+    edges = as_seconds(np.asarray(data[canonical.TIME_BOUNDS].values))
+    seconds = edges[:, 1] - edges[:, 0]
+    low, high = float(seconds.min()), float(seconds.max())
+    if high <= LONGEST_SINGLE_STEP + 0.1:
+        return None
+    size, unit = (86400.0, "day") if high >= 86400 else (3600.0, "hour")
+    low, high = low / size, high / size
+    span = f"{high:g}" if round(low, 4) == round(high, 4) else f"{low:g} to {high:g}"
+    return f"{span} {unit}{'s' * (span != '1')}"
 
 
 def check_steps(need: Needs, data: xr.Dataset) -> dict[str, str]:
@@ -936,7 +995,7 @@ def untested() -> str | None:
     return "; ".join(notes) or None
 
 
-def _one(runfile: RunFile, model: ModelDescription, found: Plugins, branded: str) -> Path:
+def _one(runfile: RunFile, model: ModelDescription, found: Plugins, branded: str) -> Outcome:
     need = needs(runfile.recipes, model, found, branded)
     spec = compile_spec(found, need)
     by_variable = find_files(runfile, model, found, need)
@@ -983,6 +1042,7 @@ def _one(runfile: RunFile, model: ModelDescription, found: Plugins, branded: str
         "time_method": {n: f"{m.method} ({m.source})" for n, m in methods.items()},
         **({"assumed_time_method": assumed_time} if assumed_time else {}),
         **({"assumed_start": [assumed_start]} if assumed_start else {}),
+        **({"averaging_order": list(timing.warnings)} if timing.warnings else {}),
         **({"time_mean": mean} if (mean := time_mean_summary(timing.periods)) else {}),
         "checks": {r.name: r.status for r in finished.results},
         "written": "",
@@ -1014,7 +1074,7 @@ def _one(runfile: RunFile, model: ModelDescription, found: Plugins, branded: str
                 "edge", f"can't write the run record, so {path.name} was removed again: {err}"
             ) from err
         raise
-    return path
+    return Outcome(branded, path=path, warnings=timing.warnings)
 
 
 def _write_record(file: Path, record: Mapping[str, Any]) -> None:
@@ -1049,12 +1109,14 @@ def _grid_only(geometry: Geometry, fields: Sequence[str]) -> xr.Dataset:
 
 
 def report(outcomes: Sequence[Outcome]) -> str:
-    """One line per output, then each failure in full."""
+    """One line per output, then each output's warnings and each failure in full."""
     lines = [
         f"{'ok  ' if o.error is None else 'FAIL'} {o.branded}" + (f" -> {o.path}" if o.path else "")
         for o in outcomes
     ]
     for o in outcomes:
+        if o.warnings:
+            lines += ["", f"{o.branded}:", *(f"warning: {w}" for w in o.warnings)]
         if o.error is not None:
             lines += ["", f"{o.branded}:", str(o.error)]
     return "\n".join(lines)
