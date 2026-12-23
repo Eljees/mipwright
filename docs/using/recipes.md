@@ -192,6 +192,18 @@ inside it:
 | ``wind_speed(time_mean(`10u@oifs_1h`), time_mean(`10v@oifs_1h`))`` | warns: averaged too early |
 | `wind_speed(u, v)`, from files of monthly means | warns: averaged before mipwright saw it |
 
+In real output the difference is large for wind. This is how far the global mean of one January is
+off in a coupled model run, against hourly steps averaged last:
+
+| what is averaged first | `sfcWind` | `hurs` |
+|---|---|---|
+| the inputs, over each day | -6 % | -0.7 % |
+| the inputs, over the month | -30 % | -1.1 % |
+
+North of 60°N the monthly order loses half of the wind speed. Humidity looks nearly right in the
+global mean, but an eighth of the globe is off by more than 2 percentage points, and single cells
+by up to 12. (The daily means are on a remapped grid, which adds a small difference of its own.)
+
 The output is still written, since monthly means may be all your model has. The time stage of
 `diagnose` says what is wrong, and so do `run` and the [run record](records.md#averages-in-the-wrong-order):
 
